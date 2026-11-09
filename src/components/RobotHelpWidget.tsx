@@ -64,12 +64,10 @@ export const RobotHelpWidget: React.FC<RobotHelpWidgetProps> = ({ onNotify }) =>
 
   const toggleSide = (e: React.MouseEvent) => {
     e.stopPropagation();
+    const next = side === 'right' ? 'left' : 'right';
     setIsActive(true);
-    setSide((prev) => {
-      const next = prev === 'right' ? 'left' : 'right';
-      onNotify?.(`ย้ายหุ่นยนต์ JEABNAKUB ไปด้าน${next === 'left' ? 'ซ้าย' : 'ขวา'}ของหน้าจอแล้ว`);
-      return next;
-    });
+    setSide(next);
+    onNotify?.(`ย้ายหุ่นยนต์ JEABNAKUB ไปด้าน${next === 'left' ? 'ซ้าย' : 'ขวา'}ของหน้าจอแล้ว`);
   };
 
   // Pointer drag support so user can also drag JEABNAKUB left or right across the screen
