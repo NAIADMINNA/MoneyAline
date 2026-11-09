@@ -70,7 +70,7 @@ export const ThemeGalleryModal: React.FC<ThemeGalleryModalProps> = ({
   const handleResetDefault = () => {
     onSelectConfig(
       DEFAULT_UI_THEME_CONFIG,
-      'คืนค่าธีมเริ่มต้น (Neo-Brutalism Pop) เรียบร้อยแล้ว'
+      'คืนค่าธีมเริ่มต้น (Claymorphism 3D) เรียบร้อยแล้ว'
     );
   };
 
@@ -126,7 +126,7 @@ export const ThemeGalleryModal: React.FC<ThemeGalleryModalProps> = ({
               <div className="flex items-center gap-2">
                 <Sparkles className="w-4 h-4 text-black stroke-[2.5]" />
                 <h3 className="text-sm sm:text-base font-black text-black">
-                  1. เลือกชุดธีมหลัก (8 Curated UI Design Themes)
+                  1. เลือกชุดธีมหลัก ({UI_THEME_PRESETS.length} Curated UI Design Themes)
                 </h3>
               </div>
               <span className="text-xs font-bold text-neutral-700">
@@ -134,7 +134,7 @@ export const ThemeGalleryModal: React.FC<ThemeGalleryModalProps> = ({
               </span>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
               {UI_THEME_PRESETS.map((preset) => {
                 const isSelected = currentConfig.themeId === preset.id;
                 const previewRadius =
@@ -144,7 +144,9 @@ export const ThemeGalleryModal: React.FC<ThemeGalleryModalProps> = ({
                     ? '14px'
                     : '8px';
                 const previewShadow =
-                  preset.defaultShadow === 'brutalist'
+                  preset.defaultShadow === 'clay'
+                    ? `0 6px 14px -2px ${preset.colors.shadowColor}33, inset 2px 2px 4px rgba(255,255,255,0.9), inset -2px -3px 5px ${preset.colors.shadowColor}26`
+                    : preset.defaultShadow === 'brutalist'
                     ? `3px 3px 0px 0px ${preset.colors.shadowColor}`
                     : preset.defaultShadow === 'soft'
                     ? `0 4px 12px -2px ${preset.colors.shadowColor}33`
@@ -320,6 +322,11 @@ export const ThemeGalleryModal: React.FC<ThemeGalleryModalProps> = ({
                 <div className="grid grid-cols-1 gap-1.5">
                   {[
                     {
+                      id: 'clay' as ShadowStyle,
+                      label: 'Claymorphism 3D (นูนฟู 3 มิติ)',
+                      desc: 'แสงเงาปั้นดินน้ำมัน 3 มิติ นุ่มฟู ทันสมัย',
+                    },
+                    {
                       id: 'brutalist' as ShadowStyle,
                       label: 'Neo-Brutalist (เงาตัดคมชัด)',
                       desc: 'ขอบเข้ม เงาตัด 3D สไตล์ Pop',
@@ -460,7 +467,7 @@ export const ThemeGalleryModal: React.FC<ThemeGalleryModalProps> = ({
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border-2 border-black bg-white hover:bg-[#FECACA] text-black text-xs font-black shadow-[2px_2px_0px_0px_#000000] active:translate-x-[1px] active:translate-y-[1px] active:shadow-none transition cursor-pointer"
           >
             <RotateCcw className="w-3.5 h-3.5 stroke-[2.5]" />
-            <span>คืนค่าธีมต้นฉบับ (Neo-Brutalism)</span>
+            <span>คืนค่าธีมเริ่มต้น (Claymorphism 3D)</span>
           </button>
 
           <div className="flex items-center gap-2.5">

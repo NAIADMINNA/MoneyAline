@@ -1,27 +1,30 @@
 @import "tailwindcss";
 
 :root {
-  --theme-bg-canvas: #FFFDF7;
-  --theme-bg-surface: #FAF7F0;
+  --theme-bg-canvas: #EEF2FF;
+  --theme-bg-surface: #F5F7FF;
   --theme-bg-card: #FFFFFF;
-  --theme-border-color: #000000;
-  --theme-shadow-color: #000000;
-  --theme-primary: #FFE500;
-  --theme-primary-soft: #FEF08A;
-  --theme-secondary: #6EE7B7;
-  --theme-secondary-soft: #D1FAE5;
-  --theme-info: #60A5FA;
-  --theme-info-soft: #BFDBFE;
+  --theme-border-color: #CBD5E1;
+  --theme-shadow-color: #6366F1;
+  --theme-primary: #FDE68A;
+  --theme-primary-soft: #FEF3C7;
+  --theme-secondary: #A7F3D0;
+  --theme-secondary-soft: #ECFDF5;
+  --theme-info: #BAE6FD;
+  --theme-info-soft: #E0F2FE;
   --theme-accent-purple: #E9D5FF;
-  --theme-danger: #FF6B6B;
+  --theme-danger: #FECDD3;
 }
 
 @layer base {
   body {
     font-family: 'Prompt', 'Sarabun', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
     background-color: var(--theme-bg-canvas);
-    background-image: radial-gradient(color-mix(in srgb, var(--theme-border-color) 12%, transparent) 1.25px, transparent 1.25px);
-    background-size: 20px 20px;
+    background-image:
+      radial-gradient(at 15% 15%, color-mix(in srgb, var(--theme-accent-purple) 45%, transparent) 0px, transparent 50%),
+      radial-gradient(at 85% 20%, color-mix(in srgb, var(--theme-info-soft) 60%, transparent) 0px, transparent 50%),
+      radial-gradient(at 50% 85%, color-mix(in srgb, var(--theme-secondary-soft) 55%, transparent) 0px, transparent 55%);
+    background-attachment: fixed;
     color: #0F172A;
     transition: background-color 0.25s ease, color 0.2s ease;
   }
@@ -32,18 +35,19 @@
 }
 
 /* Background Pattern Variations */
+html[data-bg-pattern="dots"] body {
+  background-image: radial-gradient(color-mix(in srgb, var(--theme-border-color) 18%, transparent) 1.25px, transparent 1.25px);
+  background-size: 20px 20px;
+}
+
 html[data-bg-pattern="grid"] body {
   background-image:
-    linear-gradient(to right, color-mix(in srgb, var(--theme-border-color) 8%, transparent) 1px, transparent 1px),
-    linear-gradient(to bottom, color-mix(in srgb, var(--theme-border-color) 8%, transparent) 1px, transparent 1px);
+    linear-gradient(to right, color-mix(in srgb, var(--theme-border-color) 10%, transparent) 1px, transparent 1px),
+    linear-gradient(to bottom, color-mix(in srgb, var(--theme-border-color) 10%, transparent) 1px, transparent 1px);
   background-size: 24px 24px;
 }
 
-html[data-bg-pattern="solid"] body {
-  background-image: none;
-}
-
-/* Dynamic Theme Surface & Accent Mapping (active when not default neo-brutalism) */
+/* Dynamic Theme Surface & Accent Mapping (active when not neo-brutalism) */
 html:not([data-ui-theme="neo-brutalism"]) {
   & .bg-\[\#FFFDF7\],
   & .bg-\[\#FAF7F0\] {
@@ -86,7 +90,95 @@ html:not([data-ui-theme="neo-brutalism"]) {
   }
 }
 
-/* Shadow & Border Style Variations */
+/* ============================================================================
+   CLAYMORPHISM 3D ENGINE (Tactile 3D Matte Clay with Inner Highlights & Depth)
+   ============================================================================ */
+html[data-shadow-style="clay"] {
+  /* Soften border widths & give them a smooth clay seam */
+  & .border-black,
+  & .border-2,
+  & .border-3 {
+    border-color: rgba(255, 255, 255, 0.78) !important;
+    border-width: 1.5px !important;
+  }
+
+  /* Header & Footer 3D Clay Bar */
+  & header {
+    background-color: rgba(255, 255, 255, 0.9) !important;
+    backdrop-filter: blur(12px);
+    box-shadow:
+      0 10px 24px -6px color-mix(in srgb, var(--theme-shadow-color) 16%, transparent),
+      inset 0 2px 4px rgba(255, 255, 255, 0.9),
+      inset 0 -3px 6px color-mix(in srgb, var(--theme-shadow-color) 12%, transparent) !important;
+  }
+
+  & footer {
+    background-color: rgba(255, 255, 255, 0.9) !important;
+    box-shadow:
+      0 -8px 20px -6px color-mix(in srgb, var(--theme-shadow-color) 12%, transparent),
+      inset 0 3px 6px rgba(255, 255, 255, 0.9) !important;
+  }
+
+  /* Large Clay Cards & Containers */
+  & [class*="shadow-\[5px_5px"],
+  & [class*="shadow-\[6px_6px"],
+  & [class*="shadow-\[8px_8px"],
+  & [class*="shadow-\[10px_10px"] {
+    box-shadow:
+      0 16px 32px -8px color-mix(in srgb, var(--theme-shadow-color) 20%, rgba(15, 23, 42, 0.08)),
+      0 6px 14px -4px rgba(15, 23, 42, 0.06),
+      inset 3px 3px 8px rgba(255, 255, 255, 0.92),
+      inset -4px -5px 10px color-mix(in srgb, var(--theme-shadow-color) 15%, rgba(100, 116, 139, 0.16)) !important;
+  }
+
+  /* Medium Clay Elements, Buttons, Callouts */
+  & [class*="shadow-\[3px_3px"],
+  & [class*="shadow-\[4px_4px"] {
+    box-shadow:
+      0 10px 20px -5px color-mix(in srgb, var(--theme-shadow-color) 22%, rgba(15, 23, 42, 0.08)),
+      0 4px 8px -2px rgba(15, 23, 42, 0.05),
+      inset 2.5px 2.5px 6px rgba(255, 255, 255, 0.88),
+      inset -3px -4px 8px color-mix(in srgb, var(--theme-shadow-color) 18%, rgba(15, 23, 42, 0.12)) !important;
+  }
+
+  /* Small Clay Badges, Inputs, Chips */
+  & [class*="shadow-\[1px_1px"],
+  & [class*="shadow-\[2px_2px"] {
+    box-shadow:
+      0 6px 14px -3px color-mix(in srgb, var(--theme-shadow-color) 16%, rgba(15, 23, 42, 0.06)),
+      inset 2px 2px 4px rgba(255, 255, 255, 0.9),
+      inset -2.5px -3px 6px color-mix(in srgb, var(--theme-shadow-color) 14%, rgba(100, 116, 139, 0.14)) !important;
+  }
+
+  /* Form Inputs, Selects, Textareas: Soft Sculpted Clay Pillow */
+  & input:not([type="checkbox"]):not([type="radio"]),
+  & select,
+  & textarea {
+    border-color: color-mix(in srgb, var(--theme-border-color) 75%, white) !important;
+    border-radius: 14px !important;
+    box-shadow:
+      0 4px 10px -2px color-mix(in srgb, var(--theme-shadow-color) 10%, transparent),
+      inset 2px 2px 5px rgba(255, 255, 255, 0.95),
+      inset -2px -3px 6px color-mix(in srgb, var(--theme-shadow-color) 10%, rgba(148, 163, 184, 0.15)) !important;
+  }
+
+  & input:not([type="checkbox"]):not([type="radio"]):focus,
+  & select:focus,
+  & textarea:focus {
+    border-color: color-mix(in srgb, var(--theme-shadow-color) 55%, white) !important;
+    box-shadow:
+      0 8px 18px -4px color-mix(in srgb, var(--theme-shadow-color) 24%, transparent),
+      inset 2px 2px 5px rgba(255, 255, 255, 1),
+      inset -2px -3px 6px color-mix(in srgb, var(--theme-shadow-color) 16%, transparent) !important;
+  }
+
+  /* Tactile Clay Squish on Button Active Press */
+  & button:active {
+    transform: translateY(1.5px) scale(0.99);
+  }
+}
+
+/* Other Shadow & Border Style Variations */
 html[data-shadow-style="soft"] {
   & [class*="shadow-["] {
     box-shadow: 0 4px 14px -2px color-mix(in srgb, var(--theme-shadow-color) 14%, transparent),
@@ -129,13 +221,13 @@ html[data-radius-scale="sharp"] {
 
 html[data-radius-scale="rounded"] {
   & .rounded-2xl {
-    border-radius: 24px !important;
+    border-radius: 28px !important;
   }
   & .rounded-xl {
-    border-radius: 18px !important;
+    border-radius: 22px !important;
   }
   & .rounded-lg {
-    border-radius: 12px !important;
+    border-radius: 15px !important;
   }
 }
 

@@ -1,4 +1,5 @@
 export type UIThemeId =
+  | 'claymorphism'
   | 'neo-brutalism'
   | 'royal-gov'
   | 'swiss-editorial'
@@ -8,7 +9,7 @@ export type UIThemeId =
   | 'cyber-blueprint'
   | 'rose-quartz';
 
-export type ShadowStyle = 'brutalist' | 'soft' | 'flat';
+export type ShadowStyle = 'clay' | 'brutalist' | 'soft' | 'flat';
 export type BgPattern = 'dots' | 'grid' | 'solid';
 export type RadiusScale = 'default' | 'rounded' | 'sharp';
 
@@ -34,23 +35,48 @@ export interface UIThemePreset {
     bgCard: string;
     borderColor: string;
     shadowColor: string;
-    primary: string;      // Replaces #FFE500
-    primarySoft: string;  // Replaces #FEF08A / #FDE68A / #FEF3C7
-    secondary: string;    // Replaces #6EE7B7
-    secondarySoft: string;// Replaces #D1FAE5
-    info: string;         // Replaces #60A5FA
-    infoSoft: string;     // Replaces #BFDBFE
-    accentPurple: string; // Replaces #E9D5FF
-    danger: string;       // Replaces #FF6B6B
+    primary: string;       // Replaces #FFE500
+    primarySoft: string;   // Replaces #FEF08A / #FDE68A / #FEF3C7
+    secondary: string;     // Replaces #6EE7B7
+    secondarySoft: string; // Replaces #D1FAE5
+    info: string;          // Replaces #60A5FA
+    infoSoft: string;      // Replaces #BFDBFE
+    accentPurple: string;  // Replaces #E9D5FF
+    danger: string;        // Replaces #FF6B6B
   };
 }
 
 export const UI_THEME_PRESETS: UIThemePreset[] = [
   {
+    id: 'claymorphism',
+    name: 'Claymorphism 3D',
+    nameTh: 'เคลย์มอร์ฟิซึม 3 มิติ (นุ่มฟู)',
+    badge: 'ค่าเริ่มต้นใหม่ · 3D Clay',
+    description: 'ดีไซน์ปั้นดินน้ำมัน 3 มิติ ขอบโค้งมนอวบอิ่ม มีแสงไฮไลต์และเงาด้านใน (Inner Clay Shadow) นุ่มนวล สบายตา ทันสมัย',
+    defaultShadow: 'clay',
+    defaultPattern: 'solid',
+    defaultRadius: 'rounded',
+    colors: {
+      bgCanvas: '#EEF2FF',
+      bgSurface: '#F5F7FF',
+      bgCard: '#FFFFFF',
+      borderColor: '#CBD5E1',
+      shadowColor: '#6366F1',
+      primary: '#FDE68A',
+      primarySoft: '#FEF3C7',
+      secondary: '#A7F3D0',
+      secondarySoft: '#ECFDF5',
+      info: '#BAE6FD',
+      infoSoft: '#E0F2FE',
+      accentPurple: '#E9D5FF',
+      danger: '#FECDD3',
+    },
+  },
+  {
     id: 'neo-brutalism',
     name: 'Neo-Brutalism Pop',
-    nameTh: 'นีโอบรูทัลลิซึม (ต้นฉบับ)',
-    badge: 'ค่าเริ่มต้น',
+    nameTh: 'นีโอบรูทัลลิซึม (ขอบดำคมชัด)',
+    badge: 'คมชัด สไตล์ Pop',
     description: 'กรอบเส้นดำคมชัด เงาตัดแข็งแบบ Pop Art สีเหลืองสดตัดเขียวมิ้นท์และฟ้า สะดุดตา แยกหมวดหมู่ชัดเจน',
     defaultShadow: 'brutalist',
     defaultPattern: 'dots',
@@ -127,15 +153,15 @@ export const UI_THEME_PRESETS: UIThemePreset[] = [
     nameTh: 'เขียวมรกต ถนอมสายตา',
     badge: 'คีย์ข้อมูลนานไม่ล้าตา',
     description: 'โทนสีเขียวใบไม้และเขียวมรกตอ่อนผสานพื้นหลังครีมธรรมชาติ ช่วยลดแสงสะท้อนเมื่อต้องบันทึกข้อมูลทั้งวัน',
-    defaultShadow: 'soft',
-    defaultPattern: 'dots',
+    defaultShadow: 'clay',
+    defaultPattern: 'solid',
     defaultRadius: 'rounded',
     colors: {
-      bgCanvas: '#F2FBF7',
-      bgSurface: '#E6F7EF',
+      bgCanvas: '#ECFDF5',
+      bgSurface: '#D1FAE5',
       bgCard: '#FFFFFF',
-      borderColor: '#065F46',
-      shadowColor: '#065F46',
+      borderColor: '#6EE7B7',
+      shadowColor: '#059669',
       primary: '#A7F3D0',
       primarySoft: '#D1FAE5',
       secondary: '#6EE7B7',
@@ -201,16 +227,16 @@ export const UI_THEME_PRESETS: UIThemePreset[] = [
     name: 'Soft Lavender & Mint',
     nameTh: 'พาสเทลละมุน (ลาเวนเดอร์-มิ้นท์)',
     badge: 'นุ่มนวล ทันสมัย',
-    description: 'โทนสีพาสเทลซอฟต์หวานละมุน ขอบมนโค้งพิเศษพร้อมเงาฟุ้งนุ่มนวล ให้ความรู้สึกผ่อนคลายและเป็นมิตร',
-    defaultShadow: 'soft',
-    defaultPattern: 'dots',
+    description: 'โทนสีพาสเทลซอฟต์หวานละมุน ขอบมนโค้งพิเศษพร้อมเงาเคลย์ 3 มิติ ให้ความรู้สึกผ่อนคลายและเป็นมิตร',
+    defaultShadow: 'clay',
+    defaultPattern: 'solid',
     defaultRadius: 'rounded',
     colors: {
       bgCanvas: '#FAF5FF',
       bgSurface: '#F3E8FF',
       bgCard: '#FFFFFF',
-      borderColor: '#4C1D95',
-      shadowColor: '#6D28D9',
+      borderColor: '#D8B4FE',
+      shadowColor: '#7C3AED',
       primary: '#E9D5FF',
       primarySoft: '#F3E8FF',
       secondary: '#A7F3D0',
@@ -223,19 +249,19 @@ export const UI_THEME_PRESETS: UIThemePreset[] = [
   },
   {
     id: 'rose-quartz',
-    name: 'Coral & Peach Studio',
-    nameTh: 'คอรัลพีช สดใสโมเดิร์น',
+    name: 'Coral & Peach Clay',
+    nameTh: 'คอรัลพีช 3 มิติ สดใส',
     badge: 'สดใส มีชีวิตชีวา',
     description: 'โทนสีส้มพีชและชมพูคอรัลตัดกับสีเขียวมิ้นท์ ให้บรรยากาศอบอุ่น สดใส และมองเห็นปุ่มคำสั่งชัดเจน',
-    defaultShadow: 'brutalist',
-    defaultPattern: 'dots',
+    defaultShadow: 'clay',
+    defaultPattern: 'solid',
     defaultRadius: 'rounded',
     colors: {
       bgCanvas: '#FFF7ED',
       bgSurface: '#FFEDD5',
       bgCard: '#FFFFFF',
-      borderColor: '#431407',
-      shadowColor: '#431407',
+      borderColor: '#FDBA74',
+      shadowColor: '#EA580C',
       primary: '#FDBA74',
       primarySoft: '#FFEDD5',
       secondary: '#6EE7B7',
@@ -248,14 +274,14 @@ export const UI_THEME_PRESETS: UIThemePreset[] = [
   },
 ];
 
-const THEME_STORAGE_KEY = 'doe_ui_theme_config_v1';
+const THEME_STORAGE_KEY = 'doe_ui_theme_config_v2';
 export const UI_THEME_CHANGED_EVENT = 'doe_ui_theme_changed';
 
 export const DEFAULT_UI_THEME_CONFIG: UIThemeConfig = {
-  themeId: 'neo-brutalism',
-  shadowStyle: 'brutalist',
-  bgPattern: 'dots',
-  radiusScale: 'default',
+  themeId: 'claymorphism',
+  shadowStyle: 'clay',
+  bgPattern: 'solid',
+  radiusScale: 'rounded',
 };
 
 export function getUIThemePreset(themeId: UIThemeId): UIThemePreset {
@@ -308,6 +334,7 @@ export function applyUIThemeToDOM(config: UIThemeConfig): void {
 
 export function saveAndApplyUIThemeConfig(config: UIThemeConfig): void {
   try {
+    localStorage.removeItem('doe_ui_theme_config_v1');
     localStorage.setItem(THEME_STORAGE_KEY, JSON.stringify(config));
   } catch {
     // ignore storage quota errors
