@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { 
   CircleDollarSign, 
   Users, 
@@ -9,13 +9,16 @@ import {
   Building2,
   FileSpreadsheet,
   CheckCircle2,
-  Filter,
   Check,
   Layers,
   Sparkles,
   RefreshCw,
   RotateCcw,
-  ArrowDownWideNarrow
+  ArrowDownWideNarrow,
+  Search,
+  ChevronDown,
+  X,
+  Globe
 } from 'lucide-react';
 import { DepositRecord } from '../types/deposit';
 import { formatThaiCurrency, formatNumber } from '../utils/thaiBahtText';
@@ -69,26 +72,83 @@ const book = String(r.receiptBook || '').trim();
     });
   }, [records]);
 
-  // Distinct offices currently found in data records
-  const activeOfficesInData = useMemo(() => {
-    const list = Array.from(new Set(cleanRecords.map(r => (r.employmentOffice || '').trim()).filter(Boolean)));
-    return list.sort();
+  // Pre-compute record counts per office for fast lookup
+  const officeRecordCountMap = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const r of cleanRecords) {
+      const office = (r.employmentOffice || '').trim();
+      if (office) {
+        map[office] = (map[office] || 0) + 1;
+      }
+    }
+    return map;
   }, [cleanRecords]);
 
   // Selected employment office (Must always be a specific office, never "all")
   const [selectedOffice, setSelectedOffice] = useState<string>(() => {
-    const list = Array.from(new Set(cleanRecords.map(r => (r.employmentOffice || '').trim()).filter(Boolean)));
-    return list[0] || BANGKOK_EMPLOYMENT_OFFICES[0] || 'สำนักงานจัดหางานกรุงเทพมหานครพื้นที่ 1';
+    return BANGKOK_EMPLOYMENT_OFFICES[0] || 'สำนักงานจัดหางานกรุงเทพมหานครพื้นที่ 1';
   });
 
-  // หากดึงข้อมูลจาก Google Sheet สำเร็จและสำนักงานที่เลือกอยู่เดิมไม่มีข้อมูล ให้สลับไปยังสำนักงานที่มีข้อมูลอัตโนมัติ
-  React.useEffect(() => {
-    if (activeOfficesInData.length > 0 && !activeOfficesInData.includes(selectedOffice)) {
-      setSelectedOffice(activeOfficesInData[0]);
-    }
-  }, [activeOfficesInData, selectedOffice]);
+  // Searchable dropdown state for fast office lookup
+  const [officeSearch, setOfficeSearch] = useState('');
+  const [isOfficeDropdownOpen, setIsOfficeDropdownOpen] = useState(false);
+  const [highlightedIndex, setHighlightedIndex] = useState(0);
+  const officeDropdownRef = useRef<HTMLDivElement>(null);
+  const officeInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    const handleClickOutside = (event: MouseEvent) => {
+      if (officeDropdownRef.current && !officeDropdownRef.current.contains(event.target as Node)) {
+        setIsOfficeDropdownOpen(false);
+        setOfficeSearch('');
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
+
+  const matchesOfficeQuery = (office: string, query: string): boolean => {
+    const q = query.trim().toLowerCase().replace(/\s+/g, ' ');
+    if (!q) return true;
+    const normalizedOffice = office.toLowerCase();
+    if (normalizedOffice.includes(q)) return true;
+    const expanded = q
+      .replace(/กทม\.?/g, 'กรุงเทพมหานคร')
+      .replace(/สจก\.?\s*/g, 'กรุงเทพมหานครพื้นที่ ');
+    if (expanded !== q && normalizedOffice.includes(expanded)) return true;
+    const tokens = expanded.split(' ').filter(Boolean);
+    return tokens.every((token) => normalizedOffice.includes(token));
+  };
+
+  const filteredBangkokOffices = useMemo(
+    () => BANGKOK_EMPLOYMENT_OFFICES.filter((office) => matchesOfficeQuery(office, officeSearch)),
+    [officeSearch]
+  );
+
+  const filteredProvincialOffices = useMemo(
+    () => PROVINCIAL_EMPLOYMENT_OFFICES.filter((office) => matchesOfficeQuery(office, officeSearch)),
+    [officeSearch]
+  );
+
+  const filteredAllOffices = useMemo(
+    () => [...filteredBangkokOffices, ...filteredProvincialOffices],
+    [filteredBangkokOffices, filteredProvincialOffices]
+  );
+
+  useEffect(() => {
+    setHighlightedIndex(0);
+  }, [officeSearch, isOfficeDropdownOpen]);
+
+  const handleSelectOffice = (office: string) => {
+    setSelectedOffice(office);
+    setOfficeSearch('');
+    setIsOfficeDropdownOpen(false);
+  };
 
   const [exportSuccessMessage, setExportSuccessMessage] = useState<string | null>(null);
+
+  // สลับขอบเขตการแสดงผลสถิติ: 'all' = ภาพรวมทั้งประเทศ, 'selected' = เฉพาะสำนักงานที่เลือก
+  const [statsScope, setStatsScope] = useState<'all' | 'selected'>('all');
 
   // Filter records strictly by the chosen office
   const filteredRecordsForExport = useMemo(() => {
@@ -96,16 +156,28 @@ const book = String(r.receiptBook || '').trim();
     return cleanRecords.filter((r) => (r.employmentOffice || '').trim() === selectedOffice.trim());
   }, [cleanRecords, selectedOffice]);
 
-  // Overall metrics across all records
-  const totalAmount = cleanRecords.reduce((acc, r) => acc + r.totalAmount, 0);
-  const totalWorkers = cleanRecords.reduce((acc, r) => acc + r.alienCount, 0);
-  const totalTransactions = cleanRecords.length;
-  const juristicCount = cleanRecords.filter(r => r.employerType === 'company').length;
-  const individualCount = cleanRecords.filter(r => r.employerType === 'individual').length;
+  // Active dataset used for the KPI cards and breakdown panels below
+  const displayedRecords = useMemo(() => {
+    return statsScope === 'selected' ? filteredRecordsForExport : cleanRecords;
+  }, [statsScope, filteredRecordsForExport, cleanRecords]);
+
+  // National total amount for percentage comparison when viewing a single office
+  const nationalTotalAmount = useMemo(
+    () => cleanRecords.reduce((acc, r) => acc + (r.totalAmount || 0), 0),
+    [cleanRecords]
+  );
+
+  // Metrics based on active scope (National Overview vs Selected Office)
+  const totalAmount = displayedRecords.reduce((acc, r) => acc + (r.totalAmount || 0), 0);
+  const totalWorkers = displayedRecords.reduce((acc, r) => acc + (r.alienCount || 0), 0);
+  const totalTransactions = displayedRecords.length;
+  const juristicCount = displayedRecords.filter(r => r.employerType === 'company').length;
+  const individualCount = displayedRecords.filter(r => r.employerType === 'individual').length;
+  const selectedSharePct = nationalTotalAmount > 0 ? (totalAmount / nationalTotalAmount) * 100 : 0;
 
   // Breakdown by employment office
   const officeStats = useMemo(() => {
-    return cleanRecords.reduce((acc, r) => {
+    return displayedRecords.reduce((acc, r) => {
       const office = (r.employmentOffice || 'ไม่ระบุสำนักงาน').trim();
       if (!acc[office]) {
         acc[office] = { count: 0, workers: 0, amount: 0 };
@@ -115,7 +187,7 @@ const book = String(r.receiptBook || '').trim();
       acc[office].amount += r.totalAmount || 0;
       return acc;
     }, {} as Record<string, { count: number; workers: number; amount: number }>);
-  }, [cleanRecords]);
+  }, [displayedRecords]);
 
   // เรียงลำดับสำนักงานตามยอดจัดเก็บ ตามมากไปน้อย (descending)
   const sortedOfficeStats = useMemo(() => {
@@ -132,7 +204,7 @@ const book = String(r.receiptBook || '').trim();
 
   // Breakdown by alien category (ล็อคเฉพาะ 3 ตัวเลือกที่กำหนดเท่านั้น)
   const categoryStats = useMemo(() => {
-    return cleanRecords.reduce((acc, r) => {
+    return displayedRecords.reduce((acc, r) => {
       if (r.workers && r.workers.length > 0) {
         r.workers.forEach(w => {
           const cat = normalizeAlienCategory(w.category || r.alienCategory);
@@ -144,29 +216,22 @@ const book = String(r.receiptBook || '').trim();
       }
       return acc;
     }, {} as Record<string, number>);
-  }, [cleanRecords]);
+  }, [displayedRecords]);
 
   const sortedCategoryStats = useMemo(() => {
     return Object.entries(categoryStats).sort(([, a], [, b]) => b - a);
   }, [categoryStats]);
 
-  // Breakdown by payment channel / method
-  const channelStats = cleanRecords.reduce((acc, r) => {
-    const key = (r.paymentChannel || 'ชำระผ่านระบบ').split('/')[0].trim();
-    acc[key] = (acc[key] || 0) + r.totalAmount;
-    return acc;
-  }, {} as Record<string, number>);
-
   // Breakdown by worker nationality
   const nationalityStats = useMemo(() => {
-    return cleanRecords.reduce((acc, r) => {
+    return displayedRecords.reduce((acc, r) => {
       (r.workers || []).forEach(w => {
         const nat = w.nationality ? w.nationality.split('(')[0].trim() : 'ไม่ระบุ';
         acc[nat] = (acc[nat] || 0) + 1;
       });
       return acc;
     }, {} as Record<string, number>);
-  }, [cleanRecords]);
+  }, [displayedRecords]);
 
   const sortedNationalityStats = useMemo(() => {
     return Object.entries(nationalityStats).sort(([, a], [, b]) => b - a);
@@ -200,7 +265,7 @@ const book = String(r.receiptBook || '').trim();
     <div className="w-full max-w-[1600px] 2xl:max-w-[1720px] mx-auto space-y-6 transition-all duration-300">
 
       {/* CSV Export & Office Selector Panel (ตามที่ผู้ใช้งานร้องขอ) */}
-      <div className="bg-[#D1FAE5] rounded-2xl border-3 border-black p-5 sm:p-6 shadow-[6px_6px_0px_0px_#000000] relative overflow-hidden">
+      <div className="bg-[#D1FAE5] rounded-2xl border-3 border-black p-5 sm:p-6 shadow-[6px_6px_0px_0px_#000000] relative overflow-visible">
         
         <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-5">
           
@@ -224,60 +289,209 @@ const book = String(r.receiptBook || '').trim();
             </p>
           </div>
 
-          {/* Controls: Office Dropdown & Export Button */}
+          {/* Controls: Office Searchable Combobox & Export Button */}
           <div className="w-full lg:w-auto flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
             
-            {/* Employment Office Selection Dropdown (Only specific offices allowed) */}
-            <div className="relative min-w-[280px] sm:min-w-[320px]">
+            {/* Searchable Employment Office Selector (Bangkok & Provincial only) */}
+            <div ref={officeDropdownRef} className="relative min-w-[280px] sm:min-w-[350px]">
               <label className="block text-[11px] font-black text-black mb-1 flex items-center gap-1.5">
                 <Building2 className="w-3.5 h-3.5 text-black stroke-[2.5]" />
                 <span>เลือกสำนักงานจัดหางาน (ระบุรายสำนักงาน):</span>
               </label>
               <div className="relative">
-                <select
-                  value={selectedOffice}
-                  onChange={(e) => setSelectedOffice(e.target.value)}
-                  className="w-full pl-3.5 pr-8 py-2.5 text-xs font-extrabold text-black bg-white border-2 border-black rounded-xl focus:outline-none focus:bg-[#FFFBEB] shadow-[3px_3px_0px_0px_#000000] cursor-pointer appearance-none transition"
-                >
-                  {activeOfficesInData.length > 0 && (
-                    <optgroup label="── สำนักงานที่มีรายการในระบบ ──">
-                      {activeOfficesInData.map((office) => {
-                        const count = cleanRecords.filter(r => (r.employmentOffice || '').trim() === office).length;
-                        return (
-                          <option key={`active-${office}`} value={office}>
-                            ✓ {office} ({count} รายการ)
-                          </option>
-                        );
-                      })}
-                    </optgroup>
+                <Search className="w-3.5 h-3.5 text-black stroke-[2.5] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  ref={officeInputRef}
+                  type="text"
+                  role="combobox"
+                  aria-expanded={isOfficeDropdownOpen}
+                  aria-autocomplete="list"
+                  value={isOfficeDropdownOpen ? officeSearch : selectedOffice}
+                  onFocus={() => {
+                    setIsOfficeDropdownOpen(true);
+                    setOfficeSearch('');
+                  }}
+                  onChange={(e) => {
+                    setOfficeSearch(e.target.value);
+                    if (!isOfficeDropdownOpen) setIsOfficeDropdownOpen(true);
+                  }}
+                  onKeyDown={(e) => {
+                    if (!isOfficeDropdownOpen && (e.key === 'ArrowDown' || e.key === 'Enter')) {
+                      setIsOfficeDropdownOpen(true);
+                      return;
+                    }
+                    if (e.key === 'ArrowDown') {
+                      e.preventDefault();
+                      setHighlightedIndex((prev) =>
+                        filteredAllOffices.length > 0 ? (prev + 1) % filteredAllOffices.length : 0
+                      );
+                    } else if (e.key === 'ArrowUp') {
+                      e.preventDefault();
+                      setHighlightedIndex((prev) =>
+                        filteredAllOffices.length > 0
+                          ? (prev - 1 + filteredAllOffices.length) % filteredAllOffices.length
+                          : 0
+                      );
+                    } else if (e.key === 'Enter' && isOfficeDropdownOpen) {
+                      e.preventDefault();
+                      const chosen = filteredAllOffices[highlightedIndex] || filteredAllOffices[0];
+                      if (chosen) handleSelectOffice(chosen);
+                    } else if (e.key === 'Escape') {
+                      setIsOfficeDropdownOpen(false);
+                      setOfficeSearch('');
+                      officeInputRef.current?.blur();
+                    }
+                  }}
+                  placeholder={
+                    isOfficeDropdownOpen
+                      ? `พิมพ์ชื่อจังหวัด หรือพื้นที่ เช่น ชลบุรี, พื้นที่ 6...`
+                      : 'พิมพ์ค้นหาหรือเลือกสำนักงานจัดหางาน...'
+                  }
+                  className="w-full pl-9 pr-14 py-2.5 text-xs font-extrabold text-black bg-white border-2 border-black rounded-xl focus:outline-none focus:bg-[#FFFBEB] shadow-[3px_3px_0px_0px_#000000] transition"
+                />
+
+                <div className="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-1">
+                  {isOfficeDropdownOpen && officeSearch && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setOfficeSearch('');
+                        officeInputRef.current?.focus();
+                      }}
+                      title="ล้างคำค้นหา"
+                      className="p-1 rounded-md hover:bg-[#FECACA] text-black transition cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5 stroke-[2.5]" />
+                    </button>
                   )}
-
-                  <optgroup label="── สำนักงานจัดหางานกรุงเทพมหานคร ──">
-                    {BANGKOK_EMPLOYMENT_OFFICES.map((office) => {
-                      const count = cleanRecords.filter(r => (r.employmentOffice || '').trim() === office).length;
-                      return (
-                        <option key={office} value={office}>
-                          {office} {count > 0 ? `(${count} รายการ)` : ''}
-                        </option>
-                      );
-                    })}
-                  </optgroup>
-
-                  <optgroup label="── สำนักงานจัดหางานจังหวัด ──">
-                    {PROVINCIAL_EMPLOYMENT_OFFICES.map((office) => {
-                      const count = cleanRecords.filter(r => (r.employmentOffice || '').trim() === office).length;
-                      return (
-                        <option key={office} value={office}>
-                          {office} {count > 0 ? `(${count} รายการ)` : ''}
-                        </option>
-                      );
-                    })}
-                  </optgroup>
-                </select>
-                <div className="absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none text-black">
-                  <Filter className="w-3.5 h-3.5 stroke-[2.5]" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (isOfficeDropdownOpen) {
+                        setIsOfficeDropdownOpen(false);
+                        setOfficeSearch('');
+                      } else {
+                        setIsOfficeDropdownOpen(true);
+                        setOfficeSearch('');
+                        officeInputRef.current?.focus();
+                      }
+                    }}
+                    title={isOfficeDropdownOpen ? 'ปิดรายการ' : 'เปิดรายการสำนักงานจัดหางาน'}
+                    className="p-1 rounded-md hover:bg-[#FFE500] text-black transition cursor-pointer"
+                  >
+                    <ChevronDown
+                      className={`w-4 h-4 stroke-[2.5] transition-transform duration-150 ${
+                        isOfficeDropdownOpen ? 'rotate-180' : ''
+                      }`}
+                    />
+                  </button>
                 </div>
               </div>
+
+              {/* Searchable Dropdown List Popover (Only Bangkok & Provincial groups) */}
+              {isOfficeDropdownOpen && (
+                <div className="absolute left-0 right-0 mt-1.5 bg-white border-2 border-black rounded-xl shadow-[6px_6px_0px_0px_#000000] z-40 max-h-80 overflow-y-auto">
+                  {filteredAllOffices.length === 0 ? (
+                    <div className="px-4 py-5 text-center text-xs font-bold text-neutral-600">
+                      ไม่พบสำนักงานจัดหางานที่ตรงกับ "{officeSearch}"
+                    </div>
+                  ) : (
+                    <div className="py-1">
+                      {/* กลุ่ม 1: สำนักงานจัดหางานกรุงเทพมหานคร */}
+                      {filteredBangkokOffices.length > 0 && (
+                        <div>
+                          <div className="sticky top-0 z-10 px-3 py-1.5 text-[11px] font-black text-black bg-[#FFE500] border-b-2 border-black flex items-center justify-between">
+                            <span>สำนักงานจัดหางานกรุงเทพมหานคร</span>
+                            <span className="font-mono text-[10px] bg-white px-1.5 py-0.2 rounded border border-black">
+                              {filteredBangkokOffices.length} แห่ง
+                            </span>
+                          </div>
+                          {filteredBangkokOffices.map((office, idx) => {
+                            const count = officeRecordCountMap[office] || 0;
+                            const isSelected = selectedOffice === office;
+                            const isHighlighted = highlightedIndex === idx;
+                            return (
+                              <button
+                                key={office}
+                                type="button"
+                                onMouseDown={(e) => {
+                                  e.preventDefault();
+                                  handleSelectOffice(office);
+                                }}
+                                onMouseEnter={() => setHighlightedIndex(idx)}
+                                className={`w-full text-left px-3 py-2 text-xs font-bold flex items-center justify-between gap-2 border-b border-black/10 transition cursor-pointer ${
+                                  isSelected
+                                    ? 'bg-[#6EE7B7] text-black font-black'
+                                    : isHighlighted
+                                    ? 'bg-[#FEF08A] text-black'
+                                    : 'bg-white text-black hover:bg-[#FEF9C3]'
+                                }`}
+                              >
+                                <span className="flex items-center gap-1.5 min-w-0">
+                                  {isSelected && <Check className="w-3.5 h-3.5 text-black shrink-0 stroke-[3]" />}
+                                  <span className="truncate">{office}</span>
+                                </span>
+                                {count > 0 && (
+                                  <span className="text-[10px] font-mono font-black bg-white text-black px-1.5 py-0.5 rounded border border-black shrink-0">
+                                    {count} รายการ
+                                  </span>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {/* กลุ่ม 2: สำนักงานจัดหางานจังหวัด */}
+                      {filteredProvincialOffices.length > 0 && (
+                        <div>
+                          <div className="sticky top-0 z-10 px-3 py-1.5 text-[11px] font-black text-black bg-[#BFDBFE] border-y-2 border-black flex items-center justify-between">
+                            <span>สำนักงานจัดหางานจังหวัด</span>
+                            <span className="font-mono text-[10px] bg-white px-1.5 py-0.2 rounded border border-black">
+                              {filteredProvincialOffices.length} จังหวัด
+                            </span>
+                          </div>
+                          {filteredProvincialOffices.map((office, idx) => {
+                            const globalIdx = filteredBangkokOffices.length + idx;
+                            const count = officeRecordCountMap[office] || 0;
+                            const isSelected = selectedOffice === office;
+                            const isHighlighted = highlightedIndex === globalIdx;
+                            return (
+                              <button
+                                key={office}
+                                type="button"
+                                onMouseDown={(e) => {
+                                  e.preventDefault();
+                                  handleSelectOffice(office);
+                                }}
+                                onMouseEnter={() => setHighlightedIndex(globalIdx)}
+                                className={`w-full text-left px-3 py-2 text-xs font-bold flex items-center justify-between gap-2 border-b border-black/10 transition cursor-pointer ${
+                                  isSelected
+                                    ? 'bg-[#6EE7B7] text-black font-black'
+                                    : isHighlighted
+                                    ? 'bg-[#FEF08A] text-black'
+                                    : 'bg-white text-black hover:bg-[#FEF9C3]'
+                                }`}
+                              >
+                                <span className="flex items-center gap-1.5 min-w-0">
+                                  {isSelected && <Check className="w-3.5 h-3.5 text-black shrink-0 stroke-[3]" />}
+                                  <span className="truncate">{office}</span>
+                                </span>
+                                {count > 0 && (
+                                  <span className="text-[10px] font-mono font-black bg-white text-black px-1.5 py-0.5 rounded border border-black shrink-0">
+                                    {count} รายการ
+                                  </span>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
             {/* Pull from Google Sheet Button (ALWAYS visible to sync with online sheet) */}
@@ -359,18 +573,83 @@ const book = String(r.receiptBook || '').trim();
         </div>
       </div>
 
+      {/* Scope Toggle Bar: ภาพรวมทั้งประเทศ vs เฉพาะสำนักงานที่เลือก */}
+      <div className="bg-white rounded-2xl border-3 border-black p-4 shadow-[5px_5px_0px_0px_#000000] flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3">
+        <div className="flex items-center gap-2 p-1.5 bg-[#F3F4F6] rounded-xl border-2 border-black shadow-[2px_2px_0px_0px_#000000] w-full md:w-auto">
+          <button
+            type="button"
+            onClick={() => setStatsScope('all')}
+            className={`flex-1 md:flex-initial inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg text-xs font-black border-2 transition-all cursor-pointer ${
+              statsScope === 'all'
+                ? 'bg-[#FFE500] text-black border-black shadow-[2px_2px_0px_0px_#000000] -translate-x-0.5 -translate-y-0.5'
+                : 'bg-white text-neutral-800 border-transparent hover:border-black hover:bg-neutral-100'
+            }`}
+          >
+            <Globe className="w-4 h-4 stroke-[2.5] shrink-0" />
+            <span>ภาพรวมทั้งประเทศ</span>
+            <span className="font-mono text-[10px] bg-white text-black px-1.5 py-0.5 rounded border border-black">
+              {formatNumber(cleanRecords.length)}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setStatsScope('selected')}
+            className={`flex-1 md:flex-initial inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg text-xs font-black border-2 transition-all cursor-pointer ${
+              statsScope === 'selected'
+                ? 'bg-[#6EE7B7] text-black border-black shadow-[2px_2px_0px_0px_#000000] -translate-x-0.5 -translate-y-0.5'
+                : 'bg-white text-neutral-800 border-transparent hover:border-black hover:bg-neutral-100'
+            }`}
+          >
+            <Building2 className="w-4 h-4 stroke-[2.5] shrink-0" />
+            <span>เฉพาะสำนักงานที่เลือก</span>
+            <span className="font-mono text-[10px] bg-white text-black px-1.5 py-0.5 rounded border border-black">
+              {formatNumber(filteredRecordsForExport.length)}
+            </span>
+          </button>
+        </div>
+
+        <div className="flex items-center gap-2 flex-wrap text-xs font-bold text-black">
+          <span className="text-neutral-700 font-extrabold">ขอบเขตสถิติที่แสดง:</span>
+          {statsScope === 'all' ? (
+            <span className="inline-flex items-center gap-1.5 bg-[#FEF3C7] text-black px-3 py-1 rounded-lg border-2 border-black font-black shadow-[2px_2px_0px_0px_#000000]">
+              <Globe className="w-3.5 h-3.5 stroke-[2.5]" />
+              <span>ภาพรวมทุกสำนักงานทั้งประเทศ ({Object.keys(officeRecordCountMap).length} แห่งที่มีข้อมูล)</span>
+            </span>
+          ) : (
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="inline-flex items-center gap-1.5 bg-[#D1FAE5] text-black px-3 py-1 rounded-lg border-2 border-black font-black shadow-[2px_2px_0px_0px_#000000]">
+                <Building2 className="w-3.5 h-3.5 stroke-[2.5]" />
+                <span>{selectedOffice}</span>
+              </span>
+              {nationalTotalAmount > 0 && (
+                <span className="font-mono text-[11px] font-black bg-[#BFDBFE] text-black px-2 py-1 rounded-lg border-2 border-black shadow-[2px_2px_0px_0px_#000000]">
+                  คิดเป็น {selectedSharePct.toFixed(1)}% ของทั้งประเทศ
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+
       {/* 3 Metric Cards with Neo-Brutalist High Contrast */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
         {/* Metric 1: ยอดเงินรวม */}
         <div className="bg-[#BFDBFE] text-black rounded-2xl border-3 border-black p-5 shadow-[6px_6px_0px_0px_#000000] relative overflow-hidden flex items-center justify-between hover:-translate-y-0.5 transition-transform duration-150">
           <div className="space-y-1">
-            <p className="text-xs font-black text-neutral-900">ยอดเงินหลักประกันรวมทั้งสิ้น</p>
+            <p className="text-xs font-black text-neutral-900">
+              {statsScope === 'selected' ? 'ยอดเงินหลักประกัน (เฉพาะสำนักงานที่เลือก)' : 'ยอดเงินหลักประกันรวมทั้งสิ้น'}
+            </p>
             <h3 className="text-2xl sm:text-3xl font-black font-mono tracking-tight text-black">
               {formatThaiCurrency(totalAmount)}
             </h3>
             <p className="text-[11px] text-black flex items-center gap-1 font-extrabold pt-0.5">
               <TrendingUp className="w-3.5 h-3.5 text-black stroke-[2.5]" />
-              <span>อัตราจัดเก็บ 1,000 บาท/คน</span>
+              <span>
+                {statsScope === 'selected' && nationalTotalAmount > 0
+                  ? `คิดเป็น ${selectedSharePct.toFixed(1)}% ของยอดรวมทั้งประเทศ`
+                  : 'อัตราจัดเก็บ 1,000 บาท/คน'}
+              </span>
             </p>
           </div>
           <div className="w-13 h-13 rounded-xl bg-white text-black border-2 border-black flex items-center justify-center shrink-0 shadow-[3px_3px_0px_0px_#000000]">
@@ -381,12 +660,14 @@ const book = String(r.receiptBook || '').trim();
         {/* Metric 2: จำนวนแรงงาน */}
         <div className="bg-[#6EE7B7] text-black rounded-2xl border-3 border-black p-5 shadow-[6px_6px_0px_0px_#000000] relative overflow-hidden flex items-center justify-between hover:-translate-y-0.5 transition-transform duration-150">
           <div className="space-y-1">
-            <p className="text-xs font-black text-neutral-900">จำนวนแรงงานต่างด้าวรวม</p>
+            <p className="text-xs font-black text-neutral-900">
+              {statsScope === 'selected' ? 'จำนวนแรงงานต่างด้าว (เฉพาะสำนักงานที่เลือก)' : 'จำนวนแรงงานต่างด้าวรวม'}
+            </p>
             <h3 className="text-2xl sm:text-3xl font-black font-mono tracking-tight text-black">
               {formatNumber(totalWorkers)} <span className="text-base font-extrabold text-black">คน</span>
             </h3>
             <p className="text-[11px] text-black font-extrabold pt-0.5">
-              จาก {totalTransactions} รายการคำขอในระบบ
+              จาก {formatNumber(totalTransactions)} รายการคำขอ{statsScope === 'selected' ? 'ของสำนักงานนี้' : 'ในระบบ'}
             </p>
           </div>
           <div className="w-13 h-13 rounded-xl bg-white text-black border-2 border-black flex items-center justify-center shrink-0 shadow-[3px_3px_0px_0px_#000000]">
@@ -397,18 +678,20 @@ const book = String(r.receiptBook || '').trim();
         {/* Metric 3: สัดส่วนนายจ้าง */}
         <div className="bg-[#FDE68A] text-black rounded-2xl border-3 border-black p-5 shadow-[6px_6px_0px_0px_#000000] relative overflow-hidden flex items-center justify-between hover:-translate-y-0.5 transition-transform duration-150">
           <div className="space-y-1">
-            <p className="text-xs font-black text-neutral-900">สัดส่วนประเภทนายจ้าง</p>
+            <p className="text-xs font-black text-neutral-900">
+              {statsScope === 'selected' ? 'สัดส่วนนายจ้าง (เฉพาะสำนักงานที่เลือก)' : 'สัดส่วนประเภทนายจ้าง'}
+            </p>
             <div className="flex items-center gap-2 mt-0.5">
               <span className="text-base sm:text-lg font-black text-black">
-                นิติบุคคล {juristicCount}
+                นิติบุคคล {formatNumber(juristicCount)}
               </span>
               <span className="text-black font-black">/</span>
               <span className="text-base sm:text-lg font-black text-black">
-                บุคคล {individualCount}
+                บุคคล {formatNumber(individualCount)}
               </span>
             </div>
             <p className="text-[11px] text-black font-extrabold pt-0.5">
-              รวมนายจ้าง {juristicCount + individualCount} ราย
+              รวมนายจ้าง {formatNumber(juristicCount + individualCount)} ราย
             </p>
           </div>
           <div className="w-13 h-13 rounded-xl bg-white text-black border-2 border-black flex items-center justify-center shrink-0 shadow-[3px_3px_0px_0px_#000000]">
@@ -431,15 +714,20 @@ const book = String(r.receiptBook || '').trim();
             </span>
             <span className="inline-flex items-center gap-1 text-[11px] text-black bg-[#FFE500] px-2 py-0.5 rounded-md border-2 border-black font-black shadow-[2px_2px_0px_0px_#000000]" title="เรียงจากยอดจัดเก็บ ตามมากไปน้อย">
               <ArrowDownWideNarrow className="w-3.5 h-3.5 text-black stroke-[2.5]" />
-              <span>ยอดจัดเก็บ (มาก ➔ น้อย)</span>
+              <span>{statsScope === 'selected' ? 'เฉพาะสำนักงานที่เลือก' : 'ยอดจัดเก็บ (มาก ➔ น้อย)'}</span>
             </span>
           </h4>
           <div className="space-y-3.5 max-h-[560px] overflow-y-auto pr-1">
             {sortedOfficeStats.length === 0 ? (
-              <p className="text-xs font-bold text-neutral-500 py-3 text-center">ไม่มีข้อมูลสำนักงาน</p>
+              <p className="text-xs font-bold text-neutral-500 py-3 text-center">
+                {statsScope === 'selected'
+                  ? `ยังไม่มีข้อมูลสำหรับ ${selectedOffice}`
+                  : 'ไม่มีข้อมูลสำนักงาน'}
+              </p>
             ) : (
               sortedOfficeStats.map(([office, data], index) => {
-                const pct = totalAmount > 0 ? (data.amount / totalAmount) * 100 : 0;
+                const denom = statsScope === 'selected' ? nationalTotalAmount : totalAmount;
+                const pct = denom > 0 ? (data.amount / denom) * 100 : 0;
                 return (
                   <div key={office} className="space-y-1.5">
                     <div className="flex items-start justify-between gap-2 text-xs text-black">

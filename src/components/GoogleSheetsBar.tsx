@@ -19,7 +19,10 @@ import {
   RotateCcw,
   Hash,
   Sparkles,
-  Palette
+  Palette,
+  Briefcase,
+  Plus,
+  Trash2
 } from 'lucide-react';
 import { User } from 'firebase/auth';
 import { CURRENT_APP_VERSION, broadcastAppUpdate } from '../utils/versionCheck';
@@ -51,6 +54,12 @@ import {
   UIThemeConfig,
   getUIThemePreset,
 } from '../utils/themeConfig';
+import {
+  getOfficerPositions,
+  addOfficerPositions,
+  removeOfficerPosition,
+  resetOfficerPositions,
+} from '../utils/officerPositionConfig';
 
 interface GoogleSheetsBarProps {
   user: User | null;
@@ -122,6 +131,10 @@ export const GoogleSheetsBar: React.FC<GoogleSheetsBarProps> = ({
   const [inputEnabled, setInputEnabled] = useState(reqConfig.enabled);
   const [inputAllowAlphanumeric, setInputAllowAlphanumeric] = useState<boolean>(Boolean(reqConfig.allowAlphanumeric));
 
+  // Officer positions list state (Admin customizable)
+  const [officerPositions, setOfficerPositions] = useState<string[]>(() => getOfficerPositions());
+  const [newPositionInput, setNewPositionInput] = useState('');
+
   useEffect(() => {
     if (showWebhookModal) {
       const current = getRequestNumberConfig();
@@ -130,8 +143,45 @@ export const GoogleSheetsBar: React.FC<GoogleSheetsBarProps> = ({
       setInputLength(current.length);
       setInputEnabled(current.enabled);
       setInputAllowAlphanumeric(Boolean(current.allowAlphanumeric));
+      setOfficerPositions(getOfficerPositions());
+      setNewPositionInput('');
     }
   }, [showWebhookModal]);
+
+  const handleAddOfficerPosition = () => {
+    const trimmed = newPositionInput.trim();
+    if (!trimmed) {
+      onNotify('กรุณากรอกชื่อตำแหน่งที่ต้องการเพิ่ม');
+      return;
+    }
+    const { list, addedItems, duplicateItems } = addOfficerPositions(trimmed);
+    setOfficerPositions(list);
+    setNewPositionInput('');
+
+    if (addedItems.length > 0 && duplicateItems.length > 0) {
+      onNotify(`เพิ่มตำแหน่งใหม่ ${addedItems.length} รายการแล้ว (ข้ามรายการซ้ำ ${duplicateItems.length} รายการ)`);
+    } else if (addedItems.length > 0) {
+      onNotify(
+        addedItems.length === 1
+          ? `เพิ่มตำแหน่ง "${addedItems[0]}" ในรายการเรียบร้อยแล้ว`
+          : `เพิ่มตำแหน่งใหม่ ${addedItems.length} รายการเรียบร้อยแล้ว`
+      );
+    } else {
+      onNotify(`ตำแหน่ง "${duplicateItems[0] || trimmed}" มีอยู่ในรายการแล้ว`);
+    }
+  };
+
+  const handleRemoveOfficerPosition = (pos: string) => {
+    const updated = removeOfficerPosition(pos);
+    setOfficerPositions(updated);
+    onNotify(`ลบตำแหน่ง "${pos}" ออกจากรายการแล้ว`);
+  };
+
+  const handleResetOfficerPositions = () => {
+    const restored = resetOfficerPositions();
+    setOfficerPositions(restored);
+    onNotify(`คืนค่ารายการตำแหน่งเจ้าหน้าที่เริ่มต้น (${restored.length} ตำแหน่ง) เรียบร้อยแล้ว`);
+  };
 
   const handleResetReqConfig = () => {
     setInputPrefix(DEFAULT_REQUEST_CONFIG.prefix);
@@ -264,6 +314,13 @@ function doPost(e) {
     const finalConfig = buildFinalRequestConfig();
     saveRequestNumberConfig(finalConfig);
     setReqConfig(finalConfig);
+
+    // หากแอดมินพิมพ์ชื่อตำแหน่งค้างไว้ในช่องเพิ่มตำแหน่ง ให้บันทึกเพิ่มให้อัตโนมัติด้วย
+    if (newPositionInput.trim()) {
+      const { list } = addOfficerPositions(newPositionInput.trim());
+      setOfficerPositions(list);
+      setNewPositionInput('');
+    }
 
     setShowWebhookModal(false);
     if (trimmed) {
@@ -932,6 +989,96 @@ function doPost(e) {
                       ใช้รูปแบบเลขคำขอนี้ทันที
                     </button>
                   </div>
+                </div>
+              </div>
+
+              {/* จัดการรายการตำแหน่งเจ้าหน้าที่ (Officer Position List) สำหรับแอดมิน */}
+              <div className="bg-[#DBEAFE] border-3 border-black rounded-xl p-4 space-y-3 shadow-[5px_5px_0px_0px_#000000]">
+                <div className="flex items-center justify-between flex-wrap gap-2 pb-2 border-b-2 border-black">
+                  <div className="text-xs sm:text-sm font-black text-black flex items-center gap-2">
+                    <span className="w-7 h-7 rounded-lg bg-[#60A5FA] border-2 border-black flex items-center justify-center shadow-[2px_2px_0px_0px_#000000]">
+                      <Briefcase className="w-4 h-4 text-black shrink-0 stroke-[2.5]" />
+                    </span>
+                    <span>จัดการรายการตำแหน่งเจ้าหน้าที่ (Position List) สำหรับแอดมิน</span>
+                  </div>
+                  <span className="text-[10px] font-black text-black bg-[#FFE500] px-2.5 py-0.5 rounded border-2 border-black shadow-[2px_2px_0px_0px_#000000]">
+                    ทั้งหมด {officerPositions.length} ตำแหน่ง
+                  </span>
+                </div>
+
+                <div className="text-[11px] text-black font-bold leading-relaxed bg-white p-2.5 rounded-lg border-2 border-black">
+                  เพิ่มหรือลบตัวเลือกในช่อง <strong>"ตำแหน่ง"</strong> ของแบบฟอร์มบันทึก เพื่อให้ผู้ใช้งานเลือกจากรายการที่กำหนด ป้องกันการพิมพ์ชื่อตำแหน่งผิดพลาด (สามารถเพิ่มหลายตำแหน่งพร้อมกันโดยคั่นด้วยเครื่องหมายจุลภาค <code>,</code>)
+                </div>
+
+                {/* ช่องเพิ่มตำแหน่งใหม่ */}
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                  <input
+                    type="text"
+                    value={newPositionInput}
+                    onChange={(e) => setNewPositionInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleAddOfficerPosition();
+                      }
+                    }}
+                    placeholder="พิมพ์ชื่อตำแหน่งที่ต้องการเพิ่ม เช่น นักวิชาการแรงงานเชี่ยวชาญ, นิติกรปฏิบัติการ"
+                    className="flex-1 px-3 py-2 bg-white border-2 border-black rounded-lg text-xs font-bold text-black focus:outline-hidden focus:bg-[#FFFBEB] shadow-[2px_2px_0px_0px_#000000]"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddOfficerPosition}
+                    className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#6EE7B7] hover:bg-[#34D399] text-black border-2 border-black text-xs font-black shadow-[2px_2px_0px_0px_#000000] active:translate-x-[1px] active:translate-y-[1px] active:shadow-none transition cursor-pointer shrink-0"
+                  >
+                    <Plus className="w-4 h-4 stroke-[2.5]" />
+                    <span>เพิ่มตำแหน่ง</span>
+                  </button>
+                </div>
+
+                {/* รายการตำแหน่งที่มีอยู่ในปัจจุบัน */}
+                <div className="bg-white border-2 border-black rounded-lg p-2.5 shadow-[2px_2px_0px_0px_#000000]">
+                  <div className="flex items-center justify-between gap-2 mb-2 pb-1.5 border-b border-black/20">
+                    <span className="text-[11px] font-black text-black">
+                      รายการตำแหน่งที่แสดงในแบบฟอร์มปัจจุบัน:
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleResetOfficerPositions}
+                      className="inline-flex items-center gap-1 text-[10.5px] font-black text-black hover:underline cursor-pointer"
+                      title="คืนค่ารายการตำแหน่งมาตรฐานเริ่มต้นทั้งหมด"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>คืนค่าเริ่มต้น</span>
+                    </button>
+                  </div>
+
+                  {officerPositions.length === 0 ? (
+                    <div className="text-center py-4 text-xs font-bold text-slate-600">
+                      ยังไม่มีรายการตำแหน่ง กรุณาเพิ่มตำแหน่งใหม่ หรือกด "คืนค่าเริ่มต้น"
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-48 overflow-y-auto pr-1">
+                      {officerPositions.map((pos, idx) => (
+                        <div
+                          key={pos}
+                          className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[#F8FAFC] border border-black/80 text-[11px] font-bold text-black"
+                        >
+                          <span className="truncate" title={pos}>
+                            <span className="font-mono font-black text-slate-600 mr-1.5">{idx + 1}.</span>
+                            {pos}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveOfficerPosition(pos)}
+                            className="p-1 rounded bg-white hover:bg-[#FECACA] border border-black text-black transition cursor-pointer shrink-0"
+                            title={`ลบตำแหน่ง "${pos}"`}
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </div>
 

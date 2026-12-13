@@ -855,44 +855,6 @@ export default function App() {
         onSuccess={handlePasswordSuccess}
       />
 
-      {/* Footer with Counters on the Right Hand Side */}
-      <footer className="bg-white border-t-3 border-black py-4 px-4 sm:px-6">
-        <div className={`${layoutContainerClass} flex flex-col md:flex-row items-center justify-between gap-3 text-xs text-black`}>
-          <div className="text-center md:text-left font-extrabold">
-            ระบบบันทึกการชำระเงินค่าวางหลักประกันแรงงานต่างด้าว · กรมการจัดหางาน กระทรวงแรงงาน
-          </div>
-
-          {/* ด้านขวามือ: การนับจำนวนคนเข้าใช้งาน และ คนกดเลือกส่งออกไฟล์ */}
-          <div className="flex items-center gap-3 flex-wrap justify-center md:justify-end text-xs">
-            {/* 1. จำนวนคนเข้าใช้งานสะสม */}
-            <div 
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#BFDBFE] border-2 border-black text-black shadow-[3px_3px_0px_0px_#000000]"
-              title="ยอดผู้เข้าใช้งานระบบสะสมทั้งหมด (นับสะสมต่อเนื่องถาวร ไม่มีการรีเซ็ตหรือลบข้อมูลในแต่ละวัน)"
-            >
-              <Users className="w-4 h-4 text-black shrink-0 stroke-[2.5]" />
-              <span className="text-black font-extrabold text-[11px]">ผู้เข้าใช้งานสะสม:</span>
-              <strong className="font-mono font-black text-black bg-white px-2 py-0.5 rounded border-2 border-black">
-                {visitorCount.toLocaleString('th-TH')}
-              </strong>
-              <span className="text-black font-bold text-[11px]">คน</span>
-            </div>
-
-            {/* 2. คนกดเลือกส่งออกไฟล์สะสม */}
-            <div 
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#6EE7B7] border-2 border-black text-black shadow-[3px_3px_0px_0px_#000000]"
-              title="ยอดการกดส่งออกไฟล์สะสมทั้งหมด (นับสะสมต่อเนื่องถาวร ไม่มีการรีเซ็ตหรือลบข้อมูลในแต่ละวัน)"
-            >
-              <Download className="w-4 h-4 text-black shrink-0 stroke-[2.5]" />
-              <span className="text-black font-extrabold text-[11px]">ส่งออกไฟล์สะสม:</span>
-              <strong className="font-mono font-black text-black bg-white px-2 py-0.5 rounded border-2 border-black">
-                {exportClickCount.toLocaleString('th-TH')}
-              </strong>
-              <span className="text-black font-bold text-[11px]">ครั้ง</span>
-            </div>
-          </div>
-        </div>
-      </footer>
-
     </div>
   );
 }

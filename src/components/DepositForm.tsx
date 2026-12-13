@@ -49,6 +49,11 @@ import {
   REQUEST_CONFIG_EVENT, 
   RequestNumberConfig 
 } from '../utils/requestNumberConfig';
+import {
+  getOfficerPositions,
+  OFFICER_POSITIONS_EVENT,
+  OFFICER_POSITIONS_STORAGE_KEY,
+} from '../utils/officerPositionConfig';
 
 interface DepositFormProps {
   onSave: (record: DepositRecord, printImmediately: boolean) => void;
@@ -96,12 +101,29 @@ export const DepositForm: React.FC<DepositFormProps> = ({
   // Dynamic request number configuration from Webhook settings
   const [reqConfig, setReqConfig] = useState<RequestNumberConfig>(() => getRequestNumberConfig());
 
+  // Dynamic officer position options managed by Admin in Webhook settings
+  const [officerPositions, setOfficerPositions] = useState<string[]>(() => getOfficerPositions());
+
   useEffect(() => {
     const handleConfigChange = () => {
       setReqConfig(getRequestNumberConfig());
     };
+    const handlePositionsChange = () => {
+      setOfficerPositions(getOfficerPositions());
+    };
+    const handleStorageChange = (e: StorageEvent) => {
+      if (e.key === OFFICER_POSITIONS_STORAGE_KEY) {
+        setOfficerPositions(getOfficerPositions());
+      }
+    };
     window.addEventListener(REQUEST_CONFIG_EVENT, handleConfigChange);
-    return () => window.removeEventListener(REQUEST_CONFIG_EVENT, handleConfigChange);
+    window.addEventListener(OFFICER_POSITIONS_EVENT, handlePositionsChange);
+    window.addEventListener('storage', handleStorageChange);
+    return () => {
+      window.removeEventListener(REQUEST_CONFIG_EVENT, handleConfigChange);
+      window.removeEventListener(OFFICER_POSITIONS_EVENT, handlePositionsChange);
+      window.removeEventListener('storage', handleStorageChange);
+    };
   }, []);
 
   const totalAmount = (formData.alienCount || 0) * (formData.ratePerPerson || 1000);
@@ -1842,18 +1864,41 @@ export const DepositForm: React.FC<DepositFormProps> = ({
               />
             </div>
 
-            {/* ตำแหน่ง */}
+            {/* ตำแหน่ง (เลือกจากรายการเพื่อป้องกันการพิมพ์ผิดพลาด) */}
             <div>
-              <label className="block text-xs font-extrabold text-black mb-1.5">
-                ตำแหน่ง
-              </label>
-              <input
-                type="text"
+              <div className="flex items-center justify-between gap-2 mb-1.5">
+                <label className="block text-xs font-extrabold text-black">
+                  ตำแหน่ง
+                </label>
+                {onOpenAdminRequestConfig && (
+                  <button
+                    type="button"
+                    onClick={onOpenAdminRequestConfig}
+                    title="สำหรับแอดมิน: เพิ่มหรือจัดการรายการตำแหน่งเจ้าหน้าที่ในหน้าจัดการ Webhook"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#E9D5FF] hover:bg-[#D8B4FE] text-black border border-black text-[10px] font-black shadow-[1px_1px_0px_0px_#000000] active:translate-x-[1px] active:translate-y-[1px] active:shadow-none transition cursor-pointer"
+                  >
+                    <Settings2 className="w-3 h-3 stroke-[2.5]" />
+                    <span>จัดการตำแหน่ง (แอดมิน)</span>
+                  </button>
+                )}
+              </div>
+              <select
                 value={formData.officerPosition}
                 onChange={(e) => handleInputChange('officerPosition', e.target.value)}
-                placeholder="เช่น นักวิชาการแรงงานปฏิบัติการ"
-                className="w-full px-3.5 py-2 text-sm rounded-lg border-2 border-black bg-white shadow-[2px_2px_0px_0px_#000000] focus:outline-none focus:bg-[#FFFBEB] focus:shadow-[4px_4px_0px_0px_#000000] transition-all font-bold"
-              />
+                className="w-full px-3.5 py-2 text-sm rounded-lg border-2 border-black bg-white shadow-[2px_2px_0px_0px_#000000] focus:outline-none focus:bg-[#FFFBEB] transition-all text-black font-bold cursor-pointer"
+              >
+                <option value="">-- เลือกตำแหน่งเจ้าหน้าที่ --</option>
+                {officerPositions.map((pos) => (
+                  <option key={pos} value={pos}>
+                    {pos}
+                  </option>
+                ))}
+                {formData.officerPosition && !officerPositions.includes(formData.officerPosition) && (
+                  <option value={formData.officerPosition}>
+                    {formData.officerPosition}
+                  </option>
+                )}
+              </select>
             </div>
 
             {/* สำนักงานจัดหางาน */}
