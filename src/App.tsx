@@ -36,8 +36,10 @@ import {
   getAppsScriptUrl, 
   appendRecordViaAppsScript,
   batchAppendViaAppsScript,
-  fetchRecordsFromSheet
+  fetchRecordsFromSheet,
+  fetchOfficerPositionsFromSheet
 } from './services/googleSheets';
+import { applyRemoteOfficerPositions } from './utils/officerPositionConfig';
 import { User } from 'firebase/auth';
 import { VersionUpdateBanner } from './components/VersionUpdateBanner';
 import { useVersionAutoUpdate } from './utils/versionCheck';
@@ -474,7 +476,13 @@ export default function App() {
     const performSync = async (isBackground = false) => {
       if (isBackground && isMounted) setIsAutoSyncing(true);
       try {
-        const pulled = await fetchRecordsFromSheet(accessToken);
+        const [pulled, remotePositions] = await Promise.all([
+          fetchRecordsFromSheet(accessToken),
+          fetchOfficerPositionsFromSheet(accessToken).catch(() => null),
+        ]);
+        if (isMounted && remotePositions && remotePositions.length > 0) {
+          applyRemoteOfficerPositions(remotePositions);
+        }
         if (isMounted && Array.isArray(pulled)) {
           if (pulled.length > 0) {
             setRecords(pulled);
@@ -533,6 +541,15 @@ export default function App() {
         }
       }
 
+      // ดึงรายการตำแหน่งเจ้าหน้าที่ล่าสุดจากแท็บ Positions บน Google Sheet ด้วย
+      fetchOfficerPositionsFromSheet(accessToken)
+        .then((remotePos) => {
+          if (remotePos && remotePos.length > 0) {
+            applyRemoteOfficerPositions(remotePos, true);
+          }
+        })
+        .catch(() => {});
+
       setRecords(pulled);
       if (pulled.length > 0) {
         showToast(`ดึงข้อมูลจาก Google Sheet สำเร็จ: ปรับปรุงตรงกับฐานข้อมูล (${pulled.length} รายการ) เรียบร้อยแล้ว`);
@@ -563,6 +580,13 @@ export default function App() {
           })
           .catch(() => {});
       }
+      fetchOfficerPositionsFromSheet(accessToken)
+        .then((remotePos) => {
+          if (remotePos && remotePos.length > 0) {
+            applyRemoteOfficerPositions(remotePos);
+          }
+        })
+        .catch(() => {});
     };
 
     window.addEventListener('focus', handleWindowFocus);

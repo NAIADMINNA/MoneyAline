@@ -1,7 +1,7 @@
 /**
  * การจัดการรายการตำแหน่งเจ้าหน้าที่ (Officer Positions List)
  * สำหรับให้ผู้ใช้งานเลือกจากรายการ (Dropdown) เพื่อป้องกันการพิมพ์ผิดพลาด
- * และให้ผู้ดูแลระบบเพิ่ม/ลบ/คืนค่ารายการตำแหน่งได้ในหน้า "จัดการ Webhook"
+ * และซิงค์ข้อมูลกับแท็บ "Positions" บน Google Sheet เพื่อให้ทุกเครื่องอัปเดตตรงกันอัตโนมัติ
  */
 
 export const DEFAULT_OFFICER_POSITIONS: string[] = [
@@ -30,10 +30,23 @@ export const DEFAULT_OFFICER_POSITIONS: string[] = [
 export const OFFICER_POSITIONS_STORAGE_KEY = 'doe_officer_positions_list_v1';
 export const OFFICER_POSITIONS_EVENT = 'doe_officer_positions_changed';
 
+let lastLocalPositionWriteAt = 0;
+
+/**
+ * บันทึกเวลาที่แอดมินแก้ไขรายการในเครื่องนี้ เพื่อป้องกันไม่ให้รอบ Auto-Sync ที่กำลังค้างอยู่มาเขียนทับทันที
+ */
+export function markLocalPositionWrite(): void {
+  lastLocalPositionWriteAt = Date.now();
+}
+
+export function isWithinLocalPositionWriteGracePeriod(graceMs = 8000): boolean {
+  return Date.now() - lastLocalPositionWriteAt < graceMs;
+}
+
 /**
  * ทำความสะอาดและลบรายการซ้ำ
  */
-function normalizePositionList(list: string[]): string[] {
+export function normalizePositionList(list: string[]): string[] {
   const seen = new Set<string>();
   const cleaned: string[] = [];
   for (const item of list) {
@@ -55,10 +68,7 @@ export function getOfficerPositions(): string[] {
     if (saved) {
       const parsed = JSON.parse(saved);
       if (Array.isArray(parsed)) {
-        const cleaned = normalizePositionList(parsed);
-        if (cleaned.length > 0) {
-          return cleaned;
-        }
+        return normalizePositionList(parsed);
       }
     }
   } catch {
@@ -70,8 +80,11 @@ export function getOfficerPositions(): string[] {
 /**
  * บันทึกรายการตำแหน่งลง localStorage และกระจายเหตุการณ์แจ้งเตือนคอมโพเนนต์อื่นๆ ทันที
  */
-export function saveOfficerPositions(positions: string[]): string[] {
+export function saveOfficerPositions(positions: string[], isLocalEdit = true): string[] {
   const cleaned = normalizePositionList(positions);
+  if (isLocalEdit) {
+    markLocalPositionWrite();
+  }
   try {
     localStorage.setItem(OFFICER_POSITIONS_STORAGE_KEY, JSON.stringify(cleaned));
     window.dispatchEvent(new CustomEvent(OFFICER_POSITIONS_EVENT, { detail: cleaned }));
@@ -79,6 +92,31 @@ export function saveOfficerPositions(positions: string[]): string[] {
     // ignore storage quota errors
   }
   return cleaned;
+}
+
+/**
+ * อัปเดตรายการตำแหน่งที่ดึงมาจาก Google Sheet (ฐานข้อมูลกลาง)
+ * คืนค่า true หากมีการเปลี่ยนแปลงจากรายการเดิมในเครื่อง
+ */
+export function applyRemoteOfficerPositions(
+  remotePositions: string[] | null | undefined,
+  force = false
+): boolean {
+  if (!Array.isArray(remotePositions)) return false;
+  if (!force && isWithinLocalPositionWriteGracePeriod()) return false;
+
+  const cleanedRemote = normalizePositionList(remotePositions);
+  if (cleanedRemote.length === 0) return false;
+
+  const current = getOfficerPositions();
+  const isSame =
+    current.length === cleanedRemote.length &&
+    current.every((val, idx) => val === cleanedRemote[idx]);
+
+  if (isSame) return false;
+
+  saveOfficerPositions(cleanedRemote, false);
+  return true;
 }
 
 /**
@@ -108,7 +146,7 @@ export function addOfficerPositions(rawInput: string): {
     }
   }
 
-  const nextList = addedItems.length > 0 ? saveOfficerPositions([...current, ...addedItems]) : current;
+  const nextList = addedItems.length > 0 ? saveOfficerPositions([...current, ...addedItems], true) : current;
   return { list: nextList, addedItems, duplicateItems };
 }
 
@@ -118,12 +156,12 @@ export function addOfficerPositions(rawInput: string): {
 export function removeOfficerPosition(positionToRemove: string): string[] {
   const current = getOfficerPositions();
   const filtered = current.filter((item) => item !== positionToRemove);
-  return saveOfficerPositions(filtered);
+  return saveOfficerPositions(filtered, true);
 }
 
 /**
  * คืนค่ารายการตำแหน่งเป็นค่าเริ่มต้นมาตรฐานของกรมการจัดหางาน
  */
 export function resetOfficerPositions(): string[] {
-  return saveOfficerPositions([...DEFAULT_OFFICER_POSITIONS]);
+  return saveOfficerPositions([...DEFAULT_OFFICER_POSITIONS], true);
 }

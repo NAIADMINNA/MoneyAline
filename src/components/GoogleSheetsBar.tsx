@@ -36,7 +36,9 @@ import {
   forceUpdateSheetHeaders,
   restructureSheetDataToSingleWorkerRows,
   restructureViaAppsScript,
-  appendRecordViaAppsScript
+  appendRecordViaAppsScript,
+  syncOfficerPositionsToSheet,
+  fetchOfficerPositionsFromSheet
 } from '../services/googleSheets';
 import { DepositRecord } from '../types/deposit';
 import { 
@@ -59,6 +61,7 @@ import {
   addOfficerPositions,
   removeOfficerPosition,
   resetOfficerPositions,
+  applyRemoteOfficerPositions,
 } from '../utils/officerPositionConfig';
 
 interface GoogleSheetsBarProps {
@@ -131,9 +134,10 @@ export const GoogleSheetsBar: React.FC<GoogleSheetsBarProps> = ({
   const [inputEnabled, setInputEnabled] = useState(reqConfig.enabled);
   const [inputAllowAlphanumeric, setInputAllowAlphanumeric] = useState<boolean>(Boolean(reqConfig.allowAlphanumeric));
 
-  // Officer positions list state (Admin customizable)
+  // Officer positions list state (Admin customizable & synced with Google Sheet "Positions" tab)
   const [officerPositions, setOfficerPositions] = useState<string[]>(() => getOfficerPositions());
   const [newPositionInput, setNewPositionInput] = useState('');
+  const [isSyncingPositions, setIsSyncingPositions] = useState(false);
 
   useEffect(() => {
     if (showWebhookModal) {
@@ -145,10 +149,38 @@ export const GoogleSheetsBar: React.FC<GoogleSheetsBarProps> = ({
       setInputAllowAlphanumeric(Boolean(current.allowAlphanumeric));
       setOfficerPositions(getOfficerPositions());
       setNewPositionInput('');
-    }
-  }, [showWebhookModal]);
 
-  const handleAddOfficerPosition = () => {
+      // ดึงรายการตำแหน่งล่าสุดจาก Google Sheet เมื่อเปิดหน้าต่างจัดการ Webhook
+      fetchOfficerPositionsFromSheet(accessToken)
+        .then((remotePos) => {
+          if (remotePos && remotePos.length > 0) {
+            const changed = applyRemoteOfficerPositions(remotePos);
+            if (changed) {
+              setOfficerPositions(remotePos);
+            }
+          }
+        })
+        .catch(() => {});
+    }
+  }, [showWebhookModal, accessToken]);
+
+  const pushPositionsToGoogleSheet = async (list: string[], successMessage: string) => {
+    setIsSyncingPositions(true);
+    try {
+      const result = await syncOfficerPositionsToSheet(list, accessToken);
+      if (result.synced) {
+        onNotify(`${successMessage} และซิงค์ลง Google Sheet (แท็บ Positions) ให้ทุกเครื่องแล้ว`);
+      } else {
+        onNotify(`${successMessage} (บันทึกในเครื่องนี้แล้ว แต่ยังไม่ได้เชื่อมต่อ Google Sheet/Webhook)`);
+      }
+    } catch {
+      onNotify(`${successMessage} (บันทึกในเครื่องนี้แล้ว กรุณากดซิงค์ขึ้น Sheet อีกครั้ง)`);
+    } finally {
+      setIsSyncingPositions(false);
+    }
+  };
+
+  const handleAddOfficerPosition = async () => {
     const trimmed = newPositionInput.trim();
     if (!trimmed) {
       onNotify('กรุณากรอกชื่อตำแหน่งที่ต้องการเพิ่ม');
@@ -158,29 +190,51 @@ export const GoogleSheetsBar: React.FC<GoogleSheetsBarProps> = ({
     setOfficerPositions(list);
     setNewPositionInput('');
 
-    if (addedItems.length > 0 && duplicateItems.length > 0) {
-      onNotify(`เพิ่มตำแหน่งใหม่ ${addedItems.length} รายการแล้ว (ข้ามรายการซ้ำ ${duplicateItems.length} รายการ)`);
-    } else if (addedItems.length > 0) {
-      onNotify(
-        addedItems.length === 1
-          ? `เพิ่มตำแหน่ง "${addedItems[0]}" ในรายการเรียบร้อยแล้ว`
-          : `เพิ่มตำแหน่งใหม่ ${addedItems.length} รายการเรียบร้อยแล้ว`
-      );
+    if (addedItems.length > 0) {
+      const baseMsg =
+        duplicateItems.length > 0
+          ? `เพิ่มตำแหน่งใหม่ ${addedItems.length} รายการ (ข้ามซ้ำ ${duplicateItems.length})`
+          : addedItems.length === 1
+          ? `เพิ่มตำแหน่ง "${addedItems[0]}" แล้ว`
+          : `เพิ่มตำแหน่งใหม่ ${addedItems.length} รายการแล้ว`;
+      await pushPositionsToGoogleSheet(list, baseMsg);
     } else {
       onNotify(`ตำแหน่ง "${duplicateItems[0] || trimmed}" มีอยู่ในรายการแล้ว`);
     }
   };
 
-  const handleRemoveOfficerPosition = (pos: string) => {
+  const handleRemoveOfficerPosition = async (pos: string) => {
     const updated = removeOfficerPosition(pos);
     setOfficerPositions(updated);
-    onNotify(`ลบตำแหน่ง "${pos}" ออกจากรายการแล้ว`);
+    await pushPositionsToGoogleSheet(updated, `ลบตำแหน่ง "${pos}" แล้ว`);
   };
 
-  const handleResetOfficerPositions = () => {
+  const handleResetOfficerPositions = async () => {
     const restored = resetOfficerPositions();
     setOfficerPositions(restored);
-    onNotify(`คืนค่ารายการตำแหน่งเจ้าหน้าที่เริ่มต้น (${restored.length} ตำแหน่ง) เรียบร้อยแล้ว`);
+    await pushPositionsToGoogleSheet(restored, `คืนค่ารายการตำแหน่งเริ่มต้น (${restored.length} ตำแหน่ง) แล้ว`);
+  };
+
+  const handlePullPositionsFromSheet = async () => {
+    setIsSyncingPositions(true);
+    try {
+      const remotePos = await fetchOfficerPositionsFromSheet(accessToken);
+      if (remotePos && remotePos.length > 0) {
+        applyRemoteOfficerPositions(remotePos, true);
+        setOfficerPositions(remotePos);
+        onNotify(`ดึงรายการตำแหน่งจาก Google Sheet สำเร็จ (${remotePos.length} ตำแหน่ง)`);
+      } else {
+        onNotify('ยังไม่พบแท็บ "Positions" ใน Google Sheet กรุณากดปุ่ม "ซิงค์ขึ้น Sheet" เพื่อสร้างและอัปโหลดรายการตำแหน่งก่อนครับ');
+      }
+    } catch {
+      onNotify('ไม่สามารถดึงรายการตำแหน่งจาก Google Sheet ได้ โปรดลองใหม่อีกครั้ง');
+    } finally {
+      setIsSyncingPositions(false);
+    }
+  };
+
+  const handlePushCurrentPositionsToSheet = async () => {
+    await pushPositionsToGoogleSheet(officerPositions, `บันทึกรายการตำแหน่งทั้งหมด ${officerPositions.length} รายการ`);
   };
 
   const handleResetReqConfig = () => {
@@ -196,14 +250,34 @@ export const GoogleSheetsBar: React.FC<GoogleSheetsBarProps> = ({
 
   const sheetUrl = `https://docs.google.com/spreadsheets/d/${SPREADSHEET_ID}/edit`;
 
-  const appsScriptSnippet = `function doGet(e) {
+  const appsScriptSnippet = `function getPositionsList_(ss) {
+  var posSheet = ss.getSheetByName('Positions');
+  if (!posSheet || posSheet.getLastRow() <= 1) return null;
+  var vals = posSheet.getRange(2, 1, posSheet.getLastRow() - 1, 1).getDisplayValues();
+  var list = [];
+  for (var i = 0; i < vals.length; i++) {
+    var name = String(vals[i][0] || '').trim();
+    if (name) list.push(name);
+  }
+  return list;
+}
+
+function doGet(e) {
   try {
     var ss = SpreadsheetApp.getActiveSpreadsheet();
-    var sheet = ss.getActiveSheet();
+    var action = (e && e.parameter && e.parameter.action) ? e.parameter.action : '';
+    var positions = getPositionsList_(ss);
+
+    if (action === 'get_positions') {
+      return ContentService.createTextOutput(JSON.stringify({ status: "success", positions: positions }))
+        .setMimeType(ContentService.MimeType.JSON);
+    }
+
+    var sheet = ss.getSheets()[0];
     var data = sheet.getDataRange().getDisplayValues();
     // ตัดแถวหัวตารางออก
     var rows = data.length > 1 ? data.slice(1) : [];
-    return ContentService.createTextOutput(JSON.stringify({ status: "success", values: rows }))
+    return ContentService.createTextOutput(JSON.stringify({ status: "success", values: rows, positions: positions }))
       .setMimeType(ContentService.MimeType.JSON);
   } catch (err) {
     return ContentService.createTextOutput(JSON.stringify({ status: "error", message: err.toString() }))
@@ -222,8 +296,27 @@ function doPost(e) {
 
   try {
     var ss = SpreadsheetApp.getActiveSpreadsheet();
-    var sheet = ss.getActiveSheet();
     var data = JSON.parse(e.postData.contents);
+
+    // กรณีแอดมินเพิ่ม/ลบรายการตำแหน่งเจ้าหน้าที่ -> เก็บในแท็บ "Positions" เพื่อให้ทุกเครื่องซิงค์ตรงกัน
+    if (data.action === 'save_positions' && Array.isArray(data.positions)) {
+      var posSheet = ss.getSheetByName('Positions');
+      if (!posSheet) {
+        posSheet = ss.insertSheet('Positions');
+      }
+      posSheet.clearContents();
+      var posRows = [['ตำแหน่งเจ้าหน้าที่ (Position List)']];
+      for (var p = 0; p < data.positions.length; p++) {
+        var pName = String(data.positions[p] || '').trim();
+        if (pName) posRows.push([pName]);
+      }
+      posSheet.getRange(1, 1, posRows.length, 1).setValues(posRows);
+      SpreadsheetApp.flush();
+      return ContentService.createTextOutput(JSON.stringify({ status: "success", count: posRows.length - 1 }))
+        .setMimeType(ContentService.MimeType.JSON);
+    }
+
+    var sheet = ss.getSheets()[0];
     
     // ตรวจสอบหัวตารางถ้าเพิ่งสร้างใหม่
     if (sheet.getLastRow() === 0) {
@@ -315,11 +408,12 @@ function doPost(e) {
     saveRequestNumberConfig(finalConfig);
     setReqConfig(finalConfig);
 
-    // หากแอดมินพิมพ์ชื่อตำแหน่งค้างไว้ในช่องเพิ่มตำแหน่ง ให้บันทึกเพิ่มให้อัตโนมัติด้วย
+    // หากแอดมินพิมพ์ชื่อตำแหน่งค้างไว้ในช่องเพิ่มตำแหน่ง ให้บันทึกเพิ่มและซิงค์ขึ้น Google Sheet อัตโนมัติด้วย
     if (newPositionInput.trim()) {
       const { list } = addOfficerPositions(newPositionInput.trim());
       setOfficerPositions(list);
       setNewPositionInput('');
+      syncOfficerPositionsToSheet(list, accessToken).catch(() => {});
     }
 
     setShowWebhookModal(false);
@@ -992,22 +1086,32 @@ function doPost(e) {
                 </div>
               </div>
 
-              {/* จัดการรายการตำแหน่งเจ้าหน้าที่ (Officer Position List) สำหรับแอดมิน */}
+              {/* จัดการรายการตำแหน่งเจ้าหน้าที่ (Officer Position List) สำหรับแอดมิน - ซิงค์กับแท็บ Positions บน Google Sheet */}
               <div className="bg-[#DBEAFE] border-3 border-black rounded-xl p-4 space-y-3 shadow-[5px_5px_0px_0px_#000000]">
                 <div className="flex items-center justify-between flex-wrap gap-2 pb-2 border-b-2 border-black">
                   <div className="text-xs sm:text-sm font-black text-black flex items-center gap-2">
                     <span className="w-7 h-7 rounded-lg bg-[#60A5FA] border-2 border-black flex items-center justify-center shadow-[2px_2px_0px_0px_#000000]">
                       <Briefcase className="w-4 h-4 text-black shrink-0 stroke-[2.5]" />
                     </span>
-                    <span>จัดการรายการตำแหน่งเจ้าหน้าที่ (Position List) สำหรับแอดมิน</span>
+                    <span>จัดการรายการตำแหน่งเจ้าหน้าที่ (ซิงค์ทุกเครื่องผ่าน Google Sheet)</span>
                   </div>
-                  <span className="text-[10px] font-black text-black bg-[#FFE500] px-2.5 py-0.5 rounded border-2 border-black shadow-[2px_2px_0px_0px_#000000]">
-                    ทั้งหมด {officerPositions.length} ตำแหน่ง
-                  </span>
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="text-[10px] font-black text-black bg-[#6EE7B7] px-2 py-0.5 rounded border-2 border-black shadow-[2px_2px_0px_0px_#000000]">
+                      {isSyncingPositions ? 'กำลังซิงค์กับ Sheet...' : 'แท็บ: Positions'}
+                    </span>
+                    <span className="text-[10px] font-black text-black bg-[#FFE500] px-2.5 py-0.5 rounded border-2 border-black shadow-[2px_2px_0px_0px_#000000]">
+                      ทั้งหมด {officerPositions.length} ตำแหน่ง
+                    </span>
+                  </div>
                 </div>
 
-                <div className="text-[11px] text-black font-bold leading-relaxed bg-white p-2.5 rounded-lg border-2 border-black">
-                  เพิ่มหรือลบตัวเลือกในช่อง <strong>"ตำแหน่ง"</strong> ของแบบฟอร์มบันทึก เพื่อให้ผู้ใช้งานเลือกจากรายการที่กำหนด ป้องกันการพิมพ์ชื่อตำแหน่งผิดพลาด (สามารถเพิ่มหลายตำแหน่งพร้อมกันโดยคั่นด้วยเครื่องหมายจุลภาค <code>,</code>)
+                <div className="text-[11px] text-black font-bold leading-relaxed bg-white p-2.5 rounded-lg border-2 border-black space-y-1">
+                  <div>
+                    เมื่อแอดมินเพิ่มหรือลบตัวเลือกในช่อง <strong>"ตำแหน่ง"</strong> ระบบจะบันทึกลงแท็บ <code className="bg-[#FFE500] px-1 border border-black font-black">Positions</code> บน Google Sheet อัตโนมัติ เพื่อให้เครื่องของเจ้าหน้าที่ทุกคนอัปเดตตัวเลือกตรงกัน (เพิ่มพร้อมกันหลายตำแหน่งได้โดยคั่นด้วย <code>,</code>)
+                  </div>
+                  <div className="text-[10.5px] text-slate-800">
+                    * หากใช้งานผ่าน Webhook (ไม่ได้ล็อกอิน Google) กรุณาคัดลอกโค้ด Apps Script ด้านบนแล้วกด <strong>Deploy &gt; Manage deployments &gt; Edit &gt; New version</strong> 1 ครั้ง เพื่อให้ Webhook รองรับแท็บ <code>Positions</code>
+                  </div>
                 </div>
 
                 {/* ช่องเพิ่มตำแหน่งใหม่ */}
@@ -1028,7 +1132,8 @@ function doPost(e) {
                   <button
                     type="button"
                     onClick={handleAddOfficerPosition}
-                    className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#6EE7B7] hover:bg-[#34D399] text-black border-2 border-black text-xs font-black shadow-[2px_2px_0px_0px_#000000] active:translate-x-[1px] active:translate-y-[1px] active:shadow-none transition cursor-pointer shrink-0"
+                    disabled={isSyncingPositions}
+                    className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#6EE7B7] hover:bg-[#34D399] text-black border-2 border-black text-xs font-black shadow-[2px_2px_0px_0px_#000000] active:translate-x-[1px] active:translate-y-[1px] active:shadow-none transition cursor-pointer shrink-0 disabled:opacity-50"
                   >
                     <Plus className="w-4 h-4 stroke-[2.5]" />
                     <span>เพิ่มตำแหน่ง</span>
@@ -1037,19 +1142,42 @@ function doPost(e) {
 
                 {/* รายการตำแหน่งที่มีอยู่ในปัจจุบัน */}
                 <div className="bg-white border-2 border-black rounded-lg p-2.5 shadow-[2px_2px_0px_0px_#000000]">
-                  <div className="flex items-center justify-between gap-2 mb-2 pb-1.5 border-b border-black/20">
+                  <div className="flex items-center justify-between flex-wrap gap-2 mb-2 pb-1.5 border-b border-black/20">
                     <span className="text-[11px] font-black text-black">
                       รายการตำแหน่งที่แสดงในแบบฟอร์มปัจจุบัน:
                     </span>
-                    <button
-                      type="button"
-                      onClick={handleResetOfficerPositions}
-                      className="inline-flex items-center gap-1 text-[10.5px] font-black text-black hover:underline cursor-pointer"
-                      title="คืนค่ารายการตำแหน่งมาตรฐานเริ่มต้นทั้งหมด"
-                    >
-                      <RotateCcw className="w-3 h-3" />
-                      <span>คืนค่าเริ่มต้น</span>
-                    </button>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <button
+                        type="button"
+                        onClick={handlePullPositionsFromSheet}
+                        disabled={isSyncingPositions}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#BFDBFE] hover:bg-[#93C5FD] border border-black text-[10px] font-black text-black transition cursor-pointer disabled:opacity-50"
+                        title="ดึงรายการตำแหน่งล่าสุดจากแท็บ Positions บน Google Sheet"
+                      >
+                        <Download className="w-3 h-3" />
+                        <span>ดึงจาก Sheet</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handlePushCurrentPositionsToSheet}
+                        disabled={isSyncingPositions}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#FFE500] hover:bg-[#FDE047] border border-black text-[10px] font-black text-black transition cursor-pointer disabled:opacity-50"
+                        title="อัปโหลดรายการตำแหน่งปัจจุบันทั้งหมดขึ้นแท็บ Positions บน Google Sheet ทันที"
+                      >
+                        <RefreshCw className={`w-3 h-3 ${isSyncingPositions ? 'animate-spin' : ''}`} />
+                        <span>ซิงค์ขึ้น Sheet</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleResetOfficerPositions}
+                        disabled={isSyncingPositions}
+                        className="inline-flex items-center gap-1 text-[10.5px] font-black text-black hover:underline cursor-pointer disabled:opacity-50"
+                        title="คืนค่ารายการตำแหน่งมาตรฐานเริ่มต้นทั้งหมด"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        <span>คืนค่าเริ่มต้น</span>
+                      </button>
+                    </div>
                   </div>
 
                   {officerPositions.length === 0 ? (

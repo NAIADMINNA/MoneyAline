@@ -7,6 +7,10 @@ import {
   normalizePaymentDateToIso 
 } from '../utils/thaiBahtText';
 import { clearExpiredToken } from './googleAuth';
+import { applyRemoteOfficerPositions, normalizePositionList } from '../utils/officerPositionConfig';
+
+export const POSITIONS_SHEET_NAME = 'Positions';
+export const POSITIONS_SHEET_HEADER = 'ตำแหน่งเจ้าหน้าที่ (Position List)';
 
 export const WORKER_STORAGE_MODE_KEY = 'doe_worker_storage_mode';
 
@@ -731,8 +735,13 @@ export async function fetchRecordsFromSheet(
       const scriptRes = await fetch(webhookUrl);
       if (scriptRes.ok) {
         const json = await scriptRes.json().catch(() => null);
-        if (json && json.status === 'success' && Array.isArray(json.values)) {
-          return parseRowsToRecords(json.values);
+        if (json && json.status === 'success') {
+          if (Array.isArray(json.positions) && json.positions.length > 0) {
+            applyRemoteOfficerPositions(json.positions);
+          }
+          if (Array.isArray(json.values)) {
+            return parseRowsToRecords(json.values);
+          }
         }
       }
     } catch (e) {
@@ -881,4 +890,230 @@ export async function batchAppendViaAppsScript(
   }
   return count;
 }
+
+/**
+ * ตรวจสอบว่าแท็บ "Positions" มีอยู่บน Google Sheet หรือไม่ หากยังไม่มีจะสร้างให้อัตโนมัติ (OAuth)
+ */
+async function ensurePositionsSheetExists(
+  accessToken: string,
+  spreadsheetId: string = SPREADSHEET_ID
+): Promise<boolean> {
+  const metaRes = await fetchWithRetry(
+    `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}?fields=sheets.properties.title`,
+    {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    }
+  );
+  if (!metaRes.ok) return false;
+  const meta = await metaRes.json();
+  const sheets: Array<{ properties?: { title?: string } }> = meta.sheets || [];
+  const exists = sheets.some((s) => s.properties?.title === POSITIONS_SHEET_NAME);
+  if (exists) return true;
+
+  const createRes = await fetchWithRetry(
+    `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}:batchUpdate`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        requests: [
+          {
+            addSheet: {
+              properties: {
+                title: POSITIONS_SHEET_NAME,
+              },
+            },
+          },
+        ],
+      }),
+    }
+  );
+  return createRes.ok;
+}
+
+/**
+ * บันทึกรายการตำแหน่งเจ้าหน้าที่ทั้งหมดลงแท็บ "Positions" บน Google Sheet
+ * รองรับทั้งผ่าน Google OAuth API และ Apps Script Webhook เพื่อให้ทุกเครื่องซิงค์ตรงกัน
+ */
+export async function syncOfficerPositionsToSheet(
+  positions: string[],
+  accessToken?: string | null,
+  spreadsheetId: string = SPREADSHEET_ID
+): Promise<{ synced: boolean; method: 'oauth' | 'webhook' | 'both' | 'none'; error?: string }> {
+  const cleaned = normalizePositionList(positions);
+  let oauthOk = false;
+  let webhookOk = false;
+  let lastError: string | undefined;
+
+  // 1. บันทึกผ่าน Google Sheets API v4 (กรณีแอดมินเชื่อมต่อ Google OAuth ไว้)
+  if (accessToken) {
+    try {
+      const sheetReady = await ensurePositionsSheetExists(accessToken, spreadsheetId);
+      if (sheetReady) {
+        const quotedSheet = escapeSheetTitle(POSITIONS_SHEET_NAME);
+        // ล้างคอลัมน์ A เดิมก่อนเพื่อไม่ให้รายการเก่าที่ถูกลบค้างอยู่
+        await fetchWithRetry(
+          `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(`${quotedSheet}!A:A`)}:clear`,
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              'Content-Type': 'application/json',
+            },
+          }
+        );
+
+        const rows = [[POSITIONS_SHEET_HEADER], ...cleaned.map((p) => [p])];
+        const updateRes = await fetchWithRetry(
+          `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(`${quotedSheet}!A1:A${rows.length}`)}?valueInputOption=USER_ENTERED`,
+          {
+            method: 'PUT',
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ values: rows }),
+          }
+        );
+
+        if (updateRes.ok) {
+          oauthOk = true;
+        } else {
+          const errData = await updateRes.json().catch(() => ({}));
+          lastError = errData.error?.message || `HTTP ${updateRes.status}`;
+        }
+      }
+    } catch (e: any) {
+      lastError = e?.message || 'OAuth sync failed';
+    }
+  }
+
+  // 2. บันทึกผ่าน Google Apps Script Webhook (ไม่ต้องล็อกอิน)
+  const webhookUrl = getAppsScriptUrl();
+  if (webhookUrl) {
+    try {
+      await fetch(webhookUrl, {
+        method: 'POST',
+        mode: 'no-cors',
+        headers: {
+          'Content-Type': 'text/plain;charset=utf-8',
+        },
+        body: JSON.stringify({
+          action: 'save_positions',
+          positions: cleaned,
+        }),
+      });
+      webhookOk = true;
+    } catch (e: any) {
+      lastError = e?.message || 'Webhook sync failed';
+    }
+  }
+
+  if (oauthOk && webhookOk) return { synced: true, method: 'both' };
+  if (oauthOk) return { synced: true, method: 'oauth' };
+  if (webhookOk) return { synced: true, method: 'webhook' };
+  return { synced: false, method: 'none', error: lastError };
+}
+
+/**
+ * ดึงรายการตำแหน่งเจ้าหน้าที่ล่าสุดจากแท็บ "Positions" บน Google Sheet
+ * รองรับทั้ง OAuth, Apps Script Webhook และ Public Google Visualization API (0 Login)
+ */
+export async function fetchOfficerPositionsFromSheet(
+  accessToken?: string | null,
+  spreadsheetId: string = SPREADSHEET_ID
+): Promise<string[] | null> {
+  // Method 1: Google Sheets API v4 (OAuth)
+  if (accessToken) {
+    try {
+      const quotedSheet = escapeSheetTitle(POSITIONS_SHEET_NAME);
+      const res = await fetchWithRetry(
+        `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(`${quotedSheet}!A1:A`)}`,
+        {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        }
+      );
+      if (res.ok) {
+        const data = await res.json();
+        const rows: any[][] = data.values || [];
+        if (rows.length > 0) {
+          const firstCell = String(rows[0]?.[0] || '').trim();
+          const dataRows = firstCell.includes('ตำแหน่ง') || firstCell.toLowerCase().includes('position')
+            ? rows.slice(1)
+            : rows;
+          const list = normalizePositionList(dataRows.map((r) => String(r?.[0] || '').trim()));
+          if (list.length > 0) return list;
+        }
+      }
+    } catch {
+      // try next fallback
+    }
+  }
+
+  // Method 2: Google Apps Script Webhook
+  const webhookUrl = getAppsScriptUrl();
+  if (webhookUrl) {
+    try {
+      const separator = webhookUrl.includes('?') ? '&' : '?';
+      const scriptRes = await fetch(`${webhookUrl}${separator}action=get_positions`);
+      if (scriptRes.ok) {
+        const json = await scriptRes.json().catch(() => null);
+        if (json && json.status === 'success' && Array.isArray(json.positions) && json.positions.length > 0) {
+          return normalizePositionList(json.positions);
+        }
+      }
+    } catch {
+      // try next fallback
+    }
+  }
+
+  // Method 3: Public Google Visualization API (Zero Login)
+  // ตรวจสอบหัวตารางอย่างเข้มงวด เพื่อป้องกันกรณีแท็บ Positions ยังไม่ถูกสร้างแล้ว gviz ส่งแท็บหลักกลับมาแทน
+  try {
+    const gvizRes = await fetch(
+      `https://docs.google.com/spreadsheets/d/${spreadsheetId}/gviz/tq?tqx=out:json&sheet=${encodeURIComponent(POSITIONS_SHEET_NAME)}`
+    );
+    if (gvizRes.ok) {
+      const text = await gvizRes.text();
+      if (text.includes('google.visualization.Query.setResponse')) {
+        const match = text.match(/google\.visualization\.Query\.setResponse\(([\s\S]*)\);?/);
+        if (match) {
+          const parsed = JSON.parse(match[1]);
+          const cols: any[] = parsed?.table?.cols || [];
+          const rows: any[] = parsed?.table?.rows || [];
+          // แท็บ Positions ต้องมีเพียง 1-2 คอลัมน์ และหัวคอลัมน์แรกต้องระบุว่าเป็น "ตำแหน่งเจ้าหน้าที่" หรือ "Position"
+          const col0Label = String(cols[0]?.label || '').trim();
+          const firstRowCell0 = String(rows[0]?.c?.[0]?.v || rows[0]?.c?.[0]?.f || '').trim();
+          const isValidPositionsTab =
+            cols.length <= 2 &&
+            (col0Label.includes('ตำแหน่ง') ||
+              col0Label.toLowerCase().includes('position') ||
+              firstRowCell0.includes('ตำแหน่งเจ้าหน้าที่') ||
+              firstRowCell0.toLowerCase().includes('position list'));
+
+          if (isValidPositionsTab && rows.length > 0) {
+            const rawValues = rows.map((r: any) => {
+              const cell = r?.c?.[0];
+              if (!cell) return '';
+              return String(cell.f ?? cell.v ?? '').trim();
+            });
+            const filteredValues = rawValues.filter(
+              (v) => v && !v.includes('ตำแหน่งเจ้าหน้าที่') && !v.toLowerCase().includes('position list')
+            );
+            const cleaned = normalizePositionList(filteredValues);
+            if (cleaned.length > 0) return cleaned;
+          }
+        }
+      }
+    }
+  } catch {
+    // ignore
+  }
+
+  return null;
+}
+
 
