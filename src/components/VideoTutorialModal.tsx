@@ -34,7 +34,7 @@ interface VideoTutorialModalProps {
   onNotify?: (msg: string) => void;
 }
 
-type VoiceProfileId = 'Kore' | 'Zephyr' | 'Puck' | 'browser';
+type VoiceProfileId = 'Aoede' | 'Kore' | 'Zephyr' | 'Puck' | 'browser';
 
 interface VoiceProfile {
   id: VoiceProfileId;
@@ -44,39 +44,122 @@ interface VoiceProfile {
 
 const VOICE_PROFILES: VoiceProfile[] = [
   {
-    id: 'Kore',
-    label: 'เสียง AI หญิง (Kore · นุ่มนวล ชัดเจน)',
+    id: 'Aoede',
+    label: 'เสียง AI หญิง (Aoede · ลื่นไหล นุ่มนวล แนะนำ)',
     style:
-      'Warm, clear, articulate female Thai official training presenter. Smooth natural pacing, polite reassuring tone, crisp Thai pronunciation.',
+      'Smooth, unhurried, warm native Thai female announcer for an official training video. Speak clearly with gentle natural pauses at commas and periods, pleasant calm rhythm, and crystal-clear Thai tones.',
+  },
+  {
+    id: 'Kore',
+    label: 'เสียง AI หญิง (Kore · ชัดเจน เป็นทางการ)',
+    style:
+      'Clear, poised, articulate native Thai female presenter. Steady studio broadcast pacing, polite reassuring tone, natural pauses between clauses, never rushed.',
   },
   {
     id: 'Zephyr',
     label: 'เสียง AI หญิง (Zephyr · สดใส เป็นกันเอง)',
     style:
-      'Bright, friendly, engaging female Thai instructional narrator. Clear diction, warm natural smile in voice, steady easy-to-follow pace.',
+      'Friendly, bright, natural native Thai female host. Smooth easy-to-follow pacing, warm conversational clarity, gentle pauses between sentences.',
   },
   {
     id: 'Puck',
-    label: 'เสียง AI ชาย (Puck · สุภาพ ชัดถ้อยชัดคำ)',
+    label: 'เสียง AI ชาย (Puck · สุภาพ นุ่มลึก)',
     style:
-      'Clear, polite, confident male Thai official tutorial narrator. Well-paced, steady studio broadcast clarity, accurate Thai pronunciation.',
+      'Calm, polite, articulate native Thai male narrator. Steady broadcast clarity, unhurried rhythm, clear Thai pronunciation with natural breath pauses.',
   },
   {
     id: 'browser',
-    label: 'เสียงเบราว์เซอร์ (โหมดออฟไลน์)',
+    label: 'เสียงเบราว์เซอร์ (โหมดออฟไลน์ ไม่ใช้โควตา)',
     style: '',
   },
 ];
 
-// Persist decoded WAV bytes across modal re-opens in the same tab so replays are instant
-const wavBytesCache = new Map<string, ArrayBuffer>();
-const inflightTtsRequests = new Map<string, Promise<ArrayBuffer>>();
+// Client-side cache of synthesized WAV Object URLs + exact audio durations (persists across modal opens + browser CacheStorage)
+interface CachedAudioClip {
+  blobUrl: string;
+  durationSec: number;
+}
+const BROWSER_TTS_CACHE_NAME = 'doe-tutorial-tts-v2';
+const audioClipCache = new Map<string, CachedAudioClip>();
+const inflightClipRequests = new Map<string, Promise<CachedAudioClip>>();
+
+class ClientQuotaExceededError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ClientQuotaExceededError';
+  }
+}
 
 function formatTimeSec(totalSec: number): string {
   const s = Math.max(0, Math.floor(totalSec));
   const mins = Math.floor(s / 60);
   const secs = s % 60;
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+/** Reads exact duration from a standard PCM WAV header (no AudioContext decode overhead on main thread). */
+function readWavDurationSec(buf: ArrayBuffer): number {
+  try {
+    if (buf.byteLength < 44) return 0;
+    const view = new DataView(buf);
+    if (view.getUint32(0, false) !== 0x52494646 || view.getUint32(8, false) !== 0x57415645) {
+      return 0;
+    }
+    let byteRate = view.getUint32(28, true);
+    let offset = 12;
+    while (offset + 8 <= buf.byteLength) {
+      const chunkId = view.getUint32(offset, false);
+      const chunkSize = view.getUint32(offset + 4, true);
+      if (chunkId === 0x666d7420 && offset + 24 <= buf.byteLength) {
+        byteRate = view.getUint32(offset + 16, true);
+      } else if (chunkId === 0x64617461) {
+        if (byteRate > 0) return chunkSize / byteRate;
+        break;
+      }
+      offset += 8 + chunkSize + (chunkSize % 2);
+    }
+    if (byteRate > 0) return (buf.byteLength - 44) / byteRate;
+  } catch {
+    // ignore malformed header
+  }
+  return 0;
+}
+
+function buildBrowserCacheUrl(cacheKey: string): string {
+  return `https://tts-cache.local/${encodeURIComponent(cacheKey)}`;
+}
+
+async function readClipFromBrowserCache(cacheKey: string): Promise<CachedAudioClip | null> {
+  if (typeof window === 'undefined' || !('caches' in window)) return null;
+  try {
+    const cache = await window.caches.open(BROWSER_TTS_CACHE_NAME);
+    const match = await cache.match(buildBrowserCacheUrl(cacheKey));
+    if (!match) return null;
+    const buf = await match.arrayBuffer();
+    if (buf.byteLength < 100) return null;
+    const durationSec = readWavDurationSec(buf);
+    const blobUrl = URL.createObjectURL(new Blob([buf], { type: 'audio/wav' }));
+    const clip: CachedAudioClip = { blobUrl, durationSec };
+    audioClipCache.set(cacheKey, clip);
+    return clip;
+  } catch {
+    return null;
+  }
+}
+
+async function writeClipToBrowserCache(cacheKey: string, buf: ArrayBuffer): Promise<void> {
+  if (typeof window === 'undefined' || !('caches' in window)) return;
+  try {
+    const cache = await window.caches.open(BROWSER_TTS_CACHE_NAME);
+    await cache.put(
+      buildBrowserCacheUrl(cacheKey),
+      new Response(buf.slice(0), {
+        headers: { 'Content-Type': 'audio/wav' },
+      })
+    );
+  } catch {
+    // ignore storage quota errors
+  }
 }
 
 export const VideoTutorialModal: React.FC<VideoTutorialModalProps> = ({
@@ -89,15 +172,15 @@ export const VideoTutorialModal: React.FC<VideoTutorialModalProps> = ({
   const [sceneElapsedSec, setSceneElapsedSec] = useState(0);
   const [isPlaying, setIsPlaying] = useState(true);
   const [voiceEnabled, setVoiceEnabled] = useState(true);
-  const [voiceProfile, setVoiceProfile] = useState<VoiceProfileId>('Kore');
+  const [voiceProfile, setVoiceProfile] = useState<VoiceProfileId>('Aoede');
   const [playbackSpeed, setPlaybackSpeed] = useState<0.8 | 1 | 1.25>(1);
   const [isRecording, setIsRecording] = useState(false);
   const [isPreparingRecording, setIsPreparingRecording] = useState(false);
   const [prepareProgress, setPrepareProgress] = useState<{ done: number; total: number } | null>(null);
   const [isLoadingVoice, setIsLoadingVoice] = useState(false);
-  const [aiVoiceUnavailable, setAiVoiceUnavailable] = useState(false);
+  const [aiVoiceNotice, setAiVoiceNotice] = useState<string | null>(null);
 
-  // Per-scene dynamic duration (stretches automatically if spoken AI narration is longer than base duration)
+  // Per-scene dynamic durations synced to exact WAV length so audio is never cut off
   const [sceneDurations, setSceneDurations] = useState<Record<string, number>>({});
   const sceneDurationsRef = useRef<Record<string, number>>({});
   useEffect(() => {
@@ -107,10 +190,19 @@ export const VideoTutorialModal: React.FC<VideoTutorialModalProps> = ({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const recordedChunksRef = useRef<Blob[]>([]);
+
+  // Dedicated native HTMLAudioElement (off-main-thread buffered playback -> ZERO stutter!)
+  const audioElRef = useRef<HTMLAudioElement | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
+  const audioSourceNodeRef = useRef<MediaElementAudioSourceNode | null>(null);
   const recordAudioDestRef = useRef<MediaStreamAudioDestinationNode | null>(null);
-  const activeAudioSourceRef = useRef<AudioBufferSourceNode | null>(null);
+
   const voiceRequestSeqRef = useRef<number>(0);
+  const isWaitingForAudioRef = useRef<boolean>(false);
+  const audioDoneForSceneRef = useRef<boolean>(true);
+  const audioEndedAtMsRef = useRef<number>(0);
+  const prefetchAbortRef = useRef<number>(0);
+  const quotaExhaustedRef = useRef<boolean>(false);
 
   const lastSpokenKeyRef = useRef<string>('');
   const sceneIndexRef = useRef(sceneIndex);
@@ -118,6 +210,8 @@ export const VideoTutorialModal: React.FC<VideoTutorialModalProps> = ({
   const isPlayingRef = useRef(isPlaying);
   const speedRef = useRef(playbackSpeed);
   const isRecordingRef = useRef(isRecording);
+  const voiceEnabledRef = useRef(voiceEnabled);
+  const voiceProfileRef = useRef(voiceProfile);
 
   const activeScenes: TutorialScene[] = useMemo(() => {
     if (chapter === 'all') return TUTORIAL_SCENES;
@@ -142,14 +236,19 @@ export const VideoTutorialModal: React.FC<VideoTutorialModalProps> = ({
   }, [isPlaying]);
 
   useEffect(() => {
+    voiceEnabledRef.current = voiceEnabled;
+  }, [voiceEnabled]);
+
+  useEffect(() => {
+    voiceProfileRef.current = voiceProfile;
+  }, [voiceProfile]);
+
+  useEffect(() => {
     speedRef.current = playbackSpeed;
-    // Update live playbackRate if Web Audio source is currently playing
-    if (activeAudioSourceRef.current) {
-      try {
-        activeAudioSourceRef.current.playbackRate.value = playbackSpeed;
-      } catch {
-        // ignore
-      }
+    const el = audioElRef.current;
+    if (el) {
+      el.playbackRate = playbackSpeed;
+      (el as HTMLAudioElement & { preservesPitch?: boolean }).preservesPitch = true;
     }
   }, [playbackSpeed]);
 
@@ -162,38 +261,59 @@ export const VideoTutorialModal: React.FC<VideoTutorialModalProps> = ({
     return Math.max(scene.durationSec, custom || 0);
   }, []);
 
-  const ensureAudioContext = useCallback(async (): Promise<AudioContext | null> => {
+  const ensureAudioElement = useCallback((attachRecorderTap = false): HTMLAudioElement | null => {
     if (typeof window === 'undefined') return null;
-    const AudioCtx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return null;
-
-    if (!audioCtxRef.current || audioCtxRef.current.state === 'closed') {
-      audioCtxRef.current = new AudioCtx();
-      recordAudioDestRef.current = audioCtxRef.current.createMediaStreamDestination();
+    if (!audioElRef.current) {
+      const el = new Audio();
+      el.preload = 'auto';
+      el.crossOrigin = 'anonymous';
+      (el as HTMLAudioElement & { preservesPitch?: boolean }).preservesPitch = true;
+      audioElRef.current = el;
     }
-    if (audioCtxRef.current.state === 'suspended') {
-      try {
-        await audioCtxRef.current.resume();
-      } catch {
-        // ignore autoplay resume restriction until user gesture
+
+    if (attachRecorderTap && !audioSourceNodeRef.current) {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (AudioCtx) {
+        try {
+          if (!audioCtxRef.current || audioCtxRef.current.state === 'closed') {
+            audioCtxRef.current = new AudioCtx();
+          }
+          const ctx = audioCtxRef.current;
+          const srcNode = ctx.createMediaElementSource(audioElRef.current);
+          const destNode = ctx.createMediaStreamDestination();
+          srcNode.connect(ctx.destination);
+          srcNode.connect(destNode);
+          audioSourceNodeRef.current = srcNode;
+          recordAudioDestRef.current = destNode;
+        } catch {
+          // ignore
+        }
       }
     }
-    return audioCtxRef.current;
+
+    if (audioCtxRef.current && audioCtxRef.current.state === 'suspended') {
+      audioCtxRef.current.resume().catch(() => {});
+    }
+
+    return audioElRef.current;
   }, []);
 
   const stopSpeech = useCallback(() => {
     voiceRequestSeqRef.current += 1;
-    if (activeAudioSourceRef.current) {
+    isWaitingForAudioRef.current = false;
+    audioDoneForSceneRef.current = true;
+    const el = audioElRef.current;
+    if (el) {
       try {
-        activeAudioSourceRef.current.onended = null;
-        activeAudioSourceRef.current.stop();
-        activeAudioSourceRef.current.disconnect();
+        el.onended = null;
+        el.onerror = null;
+        el.pause();
+        el.currentTime = 0;
       } catch {
         // ignore
       }
-      activeAudioSourceRef.current = null;
     }
     try {
       if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
@@ -206,37 +326,63 @@ export const VideoTutorialModal: React.FC<VideoTutorialModalProps> = ({
   }, []);
 
   const speakBrowserFallback = useCallback((text: string, speed: number) => {
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      audioDoneForSceneRef.current = true;
+      return;
+    }
     try {
       window.speechSynthesis.cancel();
-      const utter = new SpeechSynthesisUtterance(text);
+      const utter = new SpeechSynthesisUtterance(text.replace(/,/g, ' '));
       utter.lang = 'th-TH';
-      utter.rate = Math.min(1.2, Math.max(0.85, speed));
-      utter.pitch = 1.02;
+      utter.rate = Math.min(1.15, Math.max(0.85, speed * 0.96));
+      utter.pitch = 1.0;
       const voices = window.speechSynthesis.getVoices();
       const thaiVoices = voices.filter((v) => v.lang.toLowerCase().includes('th'));
-      // Prefer Natural / Neural / Google Thai voice when available
       const bestThai =
         thaiVoices.find((v) => /natural|neural|google|premwadee|niwat|kanya/i.test(v.name)) ||
         thaiVoices[0];
       if (bestThai) {
         utter.voice = bestThai;
       }
+      audioDoneForSceneRef.current = false;
+      utter.onend = () => {
+        audioDoneForSceneRef.current = true;
+        audioEndedAtMsRef.current = performance.now();
+      };
+      utter.onerror = () => {
+        audioDoneForSceneRef.current = true;
+        audioEndedAtMsRef.current = performance.now();
+      };
       window.speechSynthesis.speak(utter);
     } catch {
-      // ignore
+      audioDoneForSceneRef.current = true;
     }
   }, []);
 
-  const fetchStudioAudioBytes = useCallback(
-    async (scene: TutorialScene, profileId: Exclude<VoiceProfileId, 'browser'>): Promise<ArrayBuffer> => {
+  const fetchStudioAudioClip = useCallback(
+    async (
+      scene: TutorialScene,
+      profileId: Exclude<VoiceProfileId, 'browser'>
+    ): Promise<CachedAudioClip> => {
       const profile = VOICE_PROFILES.find((p) => p.id === profileId) || VOICE_PROFILES[0];
       const cacheKey = `${profile.id}|${scene.id}|${scene.narration}`;
 
-      const cached = wavBytesCache.get(cacheKey);
-      if (cached) return cached;
+      // 1) In-memory cache (0ms)
+      const memCached = audioClipCache.get(cacheKey);
+      if (memCached) return memCached;
 
-      const inflight = inflightTtsRequests.get(cacheKey);
+      // 2) Persistent browser CacheStorage (0ms, survives page refresh without burning API quota!)
+      const diskCached = await readClipFromBrowserCache(cacheKey);
+      if (diskCached) return diskCached;
+
+      // 3) If we already know the Free Tier daily quota is exhausted, skip doomed network call!
+      if (quotaExhaustedRef.current) {
+        throw new ClientQuotaExceededError(
+          'โควตาสร้างเสียงพากย์ AI ฟรีรายวันเต็มแล้ว (10 ครั้ง/วัน) ระบบจึงสลับเป็นเสียงเบราว์เซอร์ให้อัตโนมัติ หากต้องการเพิ่มโควตาสามารถเลือก API Key แบบเปิด Billing ใน Settings > Secrets ได้ครับ'
+        );
+      }
+
+      const inflight = inflightClipRequests.get(cacheKey);
       if (inflight) return inflight;
 
       const promise = (async () => {
@@ -249,6 +395,18 @@ export const VideoTutorialModal: React.FC<VideoTutorialModalProps> = ({
             style: profile.style,
           }),
         });
+        if (res.status === 429) {
+          quotaExhaustedRef.current = true;
+          let msg =
+            'โควตาสร้างเสียงพากย์ AI ฟรีรายวันเต็มแล้ว (10 ครั้ง/วัน) ระบบจึงสลับเป็นเสียงเบราว์เซอร์ให้อัตโนมัติ หากต้องการเพิ่มโควตาสามารถเลือก API Key แบบเปิด Billing ใน Settings > Secrets ได้ครับ';
+          try {
+            const j = await res.json();
+            if (typeof j?.message === 'string' && j.message) msg = j.message;
+          } catch {
+            // keep default Thai message
+          }
+          throw new ClientQuotaExceededError(msg);
+        }
         if (!res.ok) {
           throw new Error(`TTS HTTP ${res.status}`);
         }
@@ -256,20 +414,47 @@ export const VideoTutorialModal: React.FC<VideoTutorialModalProps> = ({
         if (buf.byteLength < 100) {
           throw new Error('Empty TTS audio response');
         }
-        wavBytesCache.set(cacheKey, buf);
-        return buf;
+        // Persist in browser CacheStorage so replays/reloads never re-call API
+        writeClipToBrowserCache(cacheKey, buf).catch(() => {});
+
+        const durationSec = readWavDurationSec(buf);
+        const blob = new Blob([buf], { type: 'audio/wav' });
+        const blobUrl = URL.createObjectURL(blob);
+        const clip: CachedAudioClip = { blobUrl, durationSec };
+        audioClipCache.set(cacheKey, clip);
+        return clip;
       })().finally(() => {
-        inflightTtsRequests.delete(cacheKey);
+        inflightClipRequests.delete(cacheKey);
       });
 
-      inflightTtsRequests.set(cacheKey, promise);
+      inflightClipRequests.set(cacheKey, promise);
       return promise;
     },
     []
   );
 
+  // Quota-conscious prefetch: pre-fetch ONLY the next 1 scene (never blast multiple requests)
+  const prefetchNextOne = useCallback(
+    async (nextScene: TutorialScene | undefined, profileId: Exclude<VoiceProfileId, 'browser'>) => {
+      if (!nextScene || quotaExhaustedRef.current) return;
+      const token = ++prefetchAbortRef.current;
+      try {
+        if (prefetchAbortRef.current !== token) return;
+        await fetchStudioAudioClip(nextScene, profileId);
+      } catch {
+        // Stop quietly on quota/network error
+      }
+    },
+    [fetchStudioAudioClip]
+  );
+
   const playSceneVoice = useCallback(
-    async (scene: TutorialScene, nextScenes: TutorialScene[], speed: number, profileId: VoiceProfileId) => {
+    async (
+      scene: TutorialScene,
+      nextScene: TutorialScene | undefined,
+      speed: number,
+      profileId: VoiceProfileId
+    ) => {
       stopSpeech();
       const mySeq = voiceRequestSeqRef.current;
 
@@ -278,69 +463,85 @@ export const VideoTutorialModal: React.FC<VideoTutorialModalProps> = ({
         return;
       }
 
-      // Pre-fetch next 2 scenes silently in background so transitions are seamless
-      nextScenes.slice(0, 2).forEach((upcoming) => {
-        fetchStudioAudioBytes(upcoming, profileId).catch(() => {});
-      });
-
       const cacheKey = `${profileId}|${scene.id}|${scene.narration}`;
-      const isCached = wavBytesCache.has(cacheKey);
-      if (!isCached) {
+      const isMemCached = audioClipCache.has(cacheKey);
+
+      isWaitingForAudioRef.current = true;
+      audioDoneForSceneRef.current = false;
+      if (!isMemCached && !quotaExhaustedRef.current) {
         setIsLoadingVoice(true);
       }
 
       try {
-        const wavBytes = await fetchStudioAudioBytes(scene, profileId);
+        const clip = await fetchStudioAudioClip(scene, profileId);
         if (voiceRequestSeqRef.current !== mySeq || !isPlayingRef.current) {
+          isWaitingForAudioRef.current = false;
           setIsLoadingVoice(false);
           return;
         }
 
-        const ctx = await ensureAudioContext();
-        if (!ctx) {
-          setIsLoadingVoice(false);
-          speakBrowserFallback(scene.narration, speed);
-          return;
-        }
-
-        // Clone ArrayBuffer because decodeAudioData detaches its input buffer
-        const decoded = await ctx.decodeAudioData(wavBytes.slice(0));
-        if (voiceRequestSeqRef.current !== mySeq || !isPlayingRef.current) {
-          setIsLoadingVoice(false);
-          return;
-        }
-
-        // Sync scene duration with spoken audio so narration is never cut off mid-sentence
-        const neededSec = Math.ceil((decoded.duration + 0.65) * 10) / 10;
-        if (neededSec > (sceneDurationsRef.current[scene.id] || scene.durationSec)) {
-          setSceneDurations((prev) => ({ ...prev, [scene.id]: neededSec }));
-        }
-
-        const source = ctx.createBufferSource();
-        source.buffer = decoded;
-        source.playbackRate.value = speed;
-        source.connect(ctx.destination);
-        if (recordAudioDestRef.current) {
-          source.connect(recordAudioDestRef.current);
-        }
-        activeAudioSourceRef.current = source;
-        source.onended = () => {
-          if (activeAudioSourceRef.current === source) {
-            activeAudioSourceRef.current = null;
+        const clipDur = clip.durationSec;
+        if (clipDur > 0) {
+          const syncedDur = Math.ceil((clipDur + 0.5) * 10) / 10;
+          if (syncedDur > (sceneDurationsRef.current[scene.id] || scene.durationSec)) {
+            sceneDurationsRef.current = { ...sceneDurationsRef.current, [scene.id]: syncedDur };
+            setSceneDurations((prev) => ({ ...prev, [scene.id]: syncedDur }));
           }
+        }
+
+        const el = ensureAudioElement(isRecordingRef.current);
+        if (!el) {
+          isWaitingForAudioRef.current = false;
+          audioDoneForSceneRef.current = true;
+          setIsLoadingVoice(false);
+          return;
+        }
+
+        el.onended = () => {
+          if (voiceRequestSeqRef.current !== mySeq) return;
+          audioDoneForSceneRef.current = true;
+          audioEndedAtMsRef.current = performance.now();
         };
-        source.start(0);
-        setAiVoiceUnavailable(false);
+        el.onerror = () => {
+          if (voiceRequestSeqRef.current !== mySeq) return;
+          isWaitingForAudioRef.current = false;
+          audioDoneForSceneRef.current = true;
+          audioEndedAtMsRef.current = performance.now();
+        };
+
+        el.src = clip.blobUrl;
+        el.playbackRate = speed;
+        (el as HTMLAudioElement & { preservesPitch?: boolean }).preservesPitch = true;
+        el.currentTime = 0;
+
+        await el.play();
+
+        if (voiceRequestSeqRef.current !== mySeq) {
+          el.pause();
+          return;
+        }
+
+        isWaitingForAudioRef.current = false;
+        setAiVoiceNotice(null);
         setIsLoadingVoice(false);
-      } catch {
+
+        // Prefetch ONLY the single next scene to preserve Free Tier quota
+        prefetchNextOne(nextScene, profileId).catch(() => {});
+      } catch (err) {
         if (voiceRequestSeqRef.current !== mySeq) return;
+        isWaitingForAudioRef.current = false;
         setIsLoadingVoice(false);
-        setAiVoiceUnavailable(true);
-        // Graceful fallback if static hosting has no /api/tutorial-tts backend
+        if (err instanceof ClientQuotaExceededError) {
+          setAiVoiceNotice(err.message);
+        } else {
+          setAiVoiceNotice(
+            'เชื่อมต่อเซิร์ฟเวอร์เสียง AI ไม่ได้ในขณะนี้ ระบบจึงสลับใช้เสียงบรรยายของเบราว์เซอร์ให้อัตโนมัติ'
+          );
+        }
         speakBrowserFallback(scene.narration, speed);
       }
     },
-    [ensureAudioContext, fetchStudioAudioBytes, speakBrowserFallback, stopSpeech]
+    [ensureAudioElement, fetchStudioAudioClip, prefetchNextOne, speakBrowserFallback, stopSpeech]
   );
 
   const stopRecordingAndSave = useCallback(() => {
@@ -360,10 +561,14 @@ export const VideoTutorialModal: React.FC<VideoTutorialModalProps> = ({
   useEffect(() => {
     if (isOpen) {
       setSceneIndex(0);
+      sceneIndexRef.current = 0;
       setSceneElapsedSec(0);
+      sceneElapsedRef.current = 0;
       setIsPlaying(true);
+      isPlayingRef.current = true;
       lastSpokenKeyRef.current = '';
     } else {
+      prefetchAbortRef.current += 1;
       stopSpeech();
       stopRecordingAndSave();
       setIsPreparingRecording(false);
@@ -387,20 +592,37 @@ export const VideoTutorialModal: React.FC<VideoTutorialModalProps> = ({
     return () => window.removeEventListener('keydown', onKey);
   }, [isOpen, onClose]);
 
-  // Play studio Thai narration whenever scene or voice profile changes while playing
+  // Pause/resume native audio cleanly when toggling play/pause
   useEffect(() => {
     if (!isOpen || isPreparingRecording) return;
-    if (!isPlaying || !voiceEnabled) {
+    if (!voiceEnabled) {
       stopSpeech();
       return;
     }
+    const el = audioElRef.current;
+    if (!isPlaying) {
+      if (el && !el.paused) {
+        el.pause();
+      }
+      try {
+        if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+          window.speechSynthesis.cancel();
+        }
+      } catch {
+        // ignore
+      }
+      return;
+    }
+
     const scene = activeScenes[sceneIndex];
     if (!scene) return;
     const key = `${chapter}_${scene.id}_${sceneIndex}_${voiceProfile}`;
     if (lastSpokenKeyRef.current !== key) {
       lastSpokenKeyRef.current = key;
-      const upcoming = activeScenes.slice(sceneIndex + 1, sceneIndex + 3);
-      playSceneVoice(scene, upcoming, playbackSpeed, voiceProfile);
+      const nextScene = activeScenes[sceneIndex + 1];
+      playSceneVoice(scene, nextScene, playbackSpeed, voiceProfile);
+    } else if (el && el.paused && !audioDoneForSceneRef.current && voiceProfile !== 'browser') {
+      el.play().catch(() => {});
     }
   }, [
     isOpen,
@@ -416,12 +638,13 @@ export const VideoTutorialModal: React.FC<VideoTutorialModalProps> = ({
     stopSpeech,
   ]);
 
-  // 60fps animation & canvas render loop
+  // Smooth 30fps canvas render loop + audio-locked scene progression
   useEffect(() => {
     if (!isOpen) return;
 
     let rafId = 0;
     let lastTs = performance.now();
+    let lastDrawTs = 0;
 
     const tick = (now: number) => {
       const dtSec = Math.min(0.1, Math.max(0, (now - lastTs) / 1000));
@@ -435,9 +658,30 @@ export const VideoTutorialModal: React.FC<VideoTutorialModalProps> = ({
       if (currentScene) {
         const effDur = getEffectiveDuration(currentScene);
         let elapsed = sceneElapsedRef.current;
-        if (isPlayingRef.current) {
-          elapsed += dtSec * speedRef.current;
-          if (elapsed >= effDur) {
+
+        if (isPlayingRef.current && !isWaitingForAudioRef.current) {
+          const el = audioElRef.current;
+          const usingStudioAudio =
+            voiceEnabledRef.current &&
+            voiceProfileRef.current !== 'browser' &&
+            el &&
+            !el.paused &&
+            el.duration > 0;
+
+          if (usingStudioAudio) {
+            elapsed = Math.min(effDur, Math.max(elapsed, el.currentTime));
+          } else {
+            elapsed += dtSec * speedRef.current;
+          }
+
+          const voiceStillSpeaking =
+            voiceEnabledRef.current && !audioDoneForSceneRef.current;
+
+          const pauseAfterVoiceDone =
+            !voiceEnabledRef.current ||
+            (audioDoneForSceneRef.current && now - audioEndedAtMsRef.current >= 350);
+
+          if (elapsed >= effDur && !voiceStillSpeaking && pauseAfterVoiceDone) {
             if (idx < scenes.length - 1) {
               idx = idx + 1;
               elapsed = 0;
@@ -456,19 +700,25 @@ export const VideoTutorialModal: React.FC<VideoTutorialModalProps> = ({
               }
             }
           } else {
-            sceneElapsedRef.current = elapsed;
-            setSceneElapsedSec(elapsed);
+            const clamped = Math.min(effDur, elapsed);
+            sceneElapsedRef.current = clamped;
+            if (now - lastDrawTs >= 32) {
+              setSceneElapsedSec(clamped);
+            }
           }
         }
 
-        const canvas = canvasRef.current;
-        if (canvas) {
-          const ctx = canvas.getContext('2d');
-          if (ctx) {
-            const drawScene = scenes[sceneIndexRef.current] || currentScene;
-            const drawDur = getEffectiveDuration(drawScene);
-            const prog = drawDur > 0 ? sceneElapsedRef.current / drawDur : 0;
-            renderTutorialFrame(ctx, drawScene, sceneIndexRef.current, scenes.length, prog);
+        if (now - lastDrawTs >= 32) {
+          lastDrawTs = now;
+          const canvas = canvasRef.current;
+          if (canvas) {
+            const ctx = canvas.getContext('2d');
+            if (ctx) {
+              const drawScene = scenes[sceneIndexRef.current] || currentScene;
+              const drawDur = getEffectiveDuration(drawScene);
+              const prog = drawDur > 0 ? Math.min(1, sceneElapsedRef.current / drawDur) : 0;
+              renderTutorialFrame(ctx, drawScene, sceneIndexRef.current, scenes.length, prog);
+            }
           }
         }
       }
@@ -504,8 +754,11 @@ export const VideoTutorialModal: React.FC<VideoTutorialModalProps> = ({
     lastSpokenKeyRef.current = '';
     setChapter(nextChapter);
     setSceneIndex(0);
+    sceneIndexRef.current = 0;
     setSceneElapsedSec(0);
+    sceneElapsedRef.current = 0;
     setIsPlaying(true);
+    isPlayingRef.current = true;
   };
 
   const handleJumpScene = (idx: number) => {
@@ -513,8 +766,11 @@ export const VideoTutorialModal: React.FC<VideoTutorialModalProps> = ({
     stopSpeech();
     lastSpokenKeyRef.current = '';
     setSceneIndex(safeIdx);
+    sceneIndexRef.current = safeIdx;
     setSceneElapsedSec(0);
+    sceneElapsedRef.current = 0;
     setIsPlaying(true);
+    isPlayingRef.current = true;
   };
 
   const handleScrubTimeline = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -527,7 +783,10 @@ export const VideoTutorialModal: React.FC<VideoTutorialModalProps> = ({
         stopSpeech();
         lastSpokenKeyRef.current = '';
         setSceneIndex(i);
-        setSceneElapsedSec(Math.max(0, Math.min(dur, targetSec - acc)));
+        sceneIndexRef.current = i;
+        const localElapsed = Math.max(0, Math.min(dur, targetSec - acc));
+        setSceneElapsedSec(localElapsed);
+        sceneElapsedRef.current = localElapsed;
         break;
       }
       acc += dur;
@@ -535,18 +794,17 @@ export const VideoTutorialModal: React.FC<VideoTutorialModalProps> = ({
   };
 
   const handleTogglePlay = () => {
-    ensureAudioContext().catch(() => {});
     const cur = activeScenes[sceneIndex];
     const curDur = cur ? Math.max(cur.durationSec, sceneDurations[cur.id] || 0) : 0;
     if (!isPlaying && sceneIndex === activeScenes.length - 1 && sceneElapsedSec >= curDur - 0.1) {
       lastSpokenKeyRef.current = '';
       setSceneIndex(0);
+      sceneIndexRef.current = 0;
       setSceneElapsedSec(0);
+      sceneElapsedRef.current = 0;
       setIsPlaying(true);
+      isPlayingRef.current = true;
       return;
-    }
-    if (!isPlaying) {
-      lastSpokenKeyRef.current = '';
     }
     setIsPlaying((prev) => !prev);
   };
@@ -558,7 +816,6 @@ export const VideoTutorialModal: React.FC<VideoTutorialModalProps> = ({
       return;
     }
 
-    // Pause & pre-fetch studio AI voice for all scenes in this chapter so the recorded .webm has crisp synchronized audio!
     stopSpeech();
     setIsPlaying(false);
     isPlayingRef.current = false;
@@ -567,22 +824,23 @@ export const VideoTutorialModal: React.FC<VideoTutorialModalProps> = ({
     if (useStudioAudio) {
       setIsPreparingRecording(true);
       setPrepareProgress({ done: 0, total: activeScenes.length });
-      const ctx = await ensureAudioContext();
 
       let done = 0;
       const updatedDurations: Record<string, number> = {};
       for (const s of activeScenes) {
         try {
-          const wavBytes = await fetchStudioAudioBytes(s, voiceProfile);
-          if (ctx) {
-            const decoded = await ctx.decodeAudioData(wavBytes.slice(0));
-            const needed = Math.ceil((decoded.duration + 0.65) * 10) / 10;
+          const clip = await fetchStudioAudioClip(s, voiceProfile);
+          if (clip.durationSec > 0) {
+            const needed = Math.ceil((clip.durationSec + 0.5) * 10) / 10;
             if (needed > s.durationSec) {
               updatedDurations[s.id] = needed;
             }
           }
-        } catch {
-          // Continue recording even if one TTS clip fails
+        } catch (err) {
+          if (err instanceof ClientQuotaExceededError) {
+            setAiVoiceNotice(err.message);
+            break;
+          }
         }
         done += 1;
         setPrepareProgress({ done, total: activeScenes.length });
@@ -596,11 +854,10 @@ export const VideoTutorialModal: React.FC<VideoTutorialModalProps> = ({
     }
 
     try {
-      await ensureAudioContext();
+      ensureAudioElement(useStudioAudio);
       const videoStream = canvas.captureStream(30);
       const tracks: MediaStreamTrack[] = [...videoStream.getVideoTracks()];
 
-      // Attach Web Audio studio narration track directly into the recorded video!
       if (useStudioAudio && recordAudioDestRef.current) {
         tracks.push(...recordAudioDestRef.current.stream.getAudioTracks());
       }
@@ -641,7 +898,7 @@ export const VideoTutorialModal: React.FC<VideoTutorialModalProps> = ({
           a.click();
           document.body.removeChild(a);
           setTimeout(() => URL.revokeObjectURL(url), 5000);
-          onNotify?.('บันทึกไฟล์วิดีโอคู่มือพร้อมเสียงบรรยาย (.webm) ลงเครื่องเรียบร้อยแล้ว!');
+          onNotify?.('บันทึกไฟล์วิดีโอคู่มือ (.webm) ลงเครื่องเรียบร้อยแล้ว!');
         }
         videoStream.getTracks().forEach((tr) => tr.stop());
       };
@@ -651,7 +908,6 @@ export const VideoTutorialModal: React.FC<VideoTutorialModalProps> = ({
       setIsRecording(true);
       isRecordingRef.current = true;
 
-      // Start from scene 0 at 1x speed
       lastSpokenKeyRef.current = '';
       setPlaybackSpeed(1);
       speedRef.current = 1;
@@ -663,7 +919,7 @@ export const VideoTutorialModal: React.FC<VideoTutorialModalProps> = ({
       isPlayingRef.current = true;
 
       onNotify?.(
-        useStudioAudio
+        useStudioAudio && !quotaExhaustedRef.current
           ? 'กำลังบันทึกวิดีโอ HD 720p พร้อมเสียงพากย์สตูดิโอ AI (เมื่อจบตอนจะดาวน์โหลดไฟล์ให้อัตโนมัติ)'
           : 'กำลังบันทึกวิดีโอ HD 720p อัตโนมัติ (เมื่อจบตอนจะดาวน์โหลดไฟล์ให้อัตโนมัติ)'
       );
@@ -701,7 +957,7 @@ export const VideoTutorialModal: React.FC<VideoTutorialModalProps> = ({
                 id="video-tutorial-title"
                 className="text-sm sm:text-base font-black text-black leading-tight truncate flex items-center gap-2"
               >
-                <span>คู่มือวิดีโอการใช้งานระบบ (เสียงพากย์สตูดิโอ AI)</span>
+                <span>คู่มือวิดีโอการใช้งานระบบ (เสียงพากย์สตูดิโอ HD)</span>
                 <span className="hidden sm:inline-block text-[10px] font-black px-2 py-0.5 rounded bg-white border border-black">
                   โหมดผู้พัฒนาระบบ
                 </span>
@@ -733,7 +989,7 @@ export const VideoTutorialModal: React.FC<VideoTutorialModalProps> = ({
               <button
                 type="button"
                 onClick={handleStartVideoRecording}
-                title="บันทึกตอนที่เลือกอยู่เป็นไฟล์วิดีโอ HD พร้อมเสียงพากย์สตูดิโอ AI (.webm)"
+                title="บันทึกตอนที่เลือกอยู่เป็นไฟล์วิดีโอ HD พร้อมเสียงพากย์ (.webm)"
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border-2 border-black bg-[#6EE7B7] hover:bg-[#34D399] text-black text-xs font-black shadow-[2px_2px_0px_0px_#000000] cursor-pointer whitespace-nowrap"
               >
                 <Download className="w-3.5 h-3.5 stroke-[2.5]" />
@@ -798,7 +1054,7 @@ export const VideoTutorialModal: React.FC<VideoTutorialModalProps> = ({
               {isLoadingVoice && isPlaying && !isRecording && (
                 <div className="absolute top-3 right-3 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#FFE500] border-2 border-black text-black text-[11px] font-black shadow-[2px_2px_0px_0px_#000000]">
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  <span>กำลังสร้างเสียงพากย์สตูดิโอ AI...</span>
+                  <span>กำลังเตรียมเสียงพากย์สตูดิโอ...</span>
                 </div>
               )}
 
@@ -917,7 +1173,8 @@ export const VideoTutorialModal: React.FC<VideoTutorialModalProps> = ({
                         const nextProfile = e.target.value as VoiceProfileId;
                         stopSpeech();
                         lastSpokenKeyRef.current = '';
-                        setAiVoiceUnavailable(false);
+                        quotaExhaustedRef.current = false;
+                        setAiVoiceNotice(null);
                         setVoiceProfile(nextProfile);
                       }}
                       aria-label="เลือกเสียงผู้บรรยาย"
@@ -955,9 +1212,9 @@ export const VideoTutorialModal: React.FC<VideoTutorialModalProps> = ({
                 </div>
               </div>
 
-              {aiVoiceUnavailable && voiceProfile !== 'browser' && (
-                <div className="text-[11px] font-bold text-amber-800 bg-amber-50 border border-amber-400 rounded-lg px-2.5 py-1.5">
-                  เชื่อมต่อเซิร์ฟเวอร์เสียง AI ไม่ได้ในขณะนี้ ระบบจึงสลับใช้เสียงบรรยายของเบราว์เซอร์ให้อัตโนมัติ
+              {aiVoiceNotice && voiceProfile !== 'browser' && (
+                <div className="text-[11px] font-bold text-amber-900 bg-amber-50 border-2 border-amber-500 rounded-lg px-2.5 py-1.5 leading-relaxed">
+                  {aiVoiceNotice}
                 </div>
               )}
 
@@ -967,7 +1224,7 @@ export const VideoTutorialModal: React.FC<VideoTutorialModalProps> = ({
                   <Sparkles className="w-4 h-4 text-black shrink-0 mt-0.5" />
                   <div>
                     <span className="font-black text-black">บทบรรยายซีนปัจจุบัน: </span>
-                    <span className="font-medium">{currentScene.narration}</span>
+                    <span className="font-medium">{currentScene.narration.replace(/,/g, ' ')}</span>
                   </div>
                 </div>
               )}

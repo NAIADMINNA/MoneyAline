@@ -50,7 +50,11 @@ export default defineConfig(({ command }) => {
         },
         devOptions: {
           // Avoid registerDevSW calling import.meta.hot.send() when HMR is disabled
-          enabled: process.env.DISABLE_HMR !== 'true',
+          enabled: !(
+            process.env.DISABLE_HMR === 'true' ||
+            Boolean(process.env.K_SERVICE) ||
+            Boolean(process.env.APP_URL)
+          ),
           type: 'module',
         },
       }),
@@ -61,11 +65,24 @@ export default defineConfig(({ command }) => {
       },
     },
     server: {
-      // HMR is disabled in AI Studio via DISABLE_HMR env var.
-      // Do not modify—file watching is disabled to prevent flickering during agent edits.
-      hmr: process.env.DISABLE_HMR !== 'true',
-      // Disable file watching when DISABLE_HMR is true to save CPU during agent edits.
-      watch: process.env.DISABLE_HMR === 'true' ? null : {},
+      // HMR is disabled in AI Studio via DISABLE_HMR / Cloud Run env vars.
+      hmr: !(
+        process.env.DISABLE_HMR === 'true' ||
+        Boolean(process.env.K_SERVICE) ||
+        Boolean(process.env.APP_URL)
+      ),
+      ws:
+        process.env.DISABLE_HMR === 'true' ||
+        Boolean(process.env.K_SERVICE) ||
+        Boolean(process.env.APP_URL)
+          ? false
+          : undefined,
+      watch:
+        process.env.DISABLE_HMR === 'true' ||
+        Boolean(process.env.K_SERVICE) ||
+        Boolean(process.env.APP_URL)
+          ? null
+          : {},
     },
   };
 });
