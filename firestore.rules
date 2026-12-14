@@ -20,6 +20,10 @@ service cloud.firestore {
       return id is string && id.size() >= 12 && id.size() <= 64 && id.matches('^dev_[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidCorrectionId(id) {
+      return id is string && id.size() >= 12 && id.size() <= 64 && id.matches('^corr_[a-zA-Z0-9_\\-]+$');
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -92,6 +96,85 @@ service cloud.firestore {
         && data.syncedPositionsAtMs <= 9999999999999
         && data.lastSeenAt is timestamp
         && data.createdAt is timestamp;
+    }
+
+    function isValidCorrectionRequest(data) {
+      return data.keys().hasAll([
+          'requestId',
+          'employmentOffice',
+          'region',
+          'workerId13',
+          'details',
+          'reporterName',
+          'reporterPhone',
+          'status',
+          'adminNote',
+          'resolvedBy',
+          'sheetSynced',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'requestId',
+          'employmentOffice',
+          'region',
+          'workerId13',
+          'details',
+          'reporterName',
+          'reporterPhone',
+          'status',
+          'adminNote',
+          'resolvedBy',
+          'sheetSynced',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidCorrectionId(data.requestId)
+        && data.employmentOffice is string
+        && data.employmentOffice.size() >= 2
+        && data.employmentOffice.size() <= 160
+        && data.region is string
+        && data.region.size() >= 2
+        && data.region.size() <= 60
+        && data.workerId13 is string
+        && data.workerId13.size() == 13
+        && data.workerId13.matches('^[0-9]{13}$')
+        && data.details is string
+        && data.details.size() >= 5
+        && data.details.size() <= 1500
+        && data.reporterName is string
+        && data.reporterName.size() >= 2
+        && data.reporterName.size() <= 120
+        && data.reporterPhone is string
+        && data.reporterPhone.size() >= 9
+        && data.reporterPhone.size() <= 25
+        && data.reporterPhone.matches('^[0-9\\-+() ]{9,25}$')
+        && data.status is string
+        && data.status.size() >= 7
+        && data.status.size() <= 8
+        && (data.status == 'pending' || data.status == 'resolved')
+        && data.adminNote is string
+        && data.adminNote.size() <= 500
+        && data.resolvedBy is string
+        && data.resolvedBy.size() <= 128
+        && data.resolvedBy.matches('^[a-zA-Z0-9_\\-]*$')
+        && data.sheetSynced is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCorrectionStatus(data) {
+      return data.keys().hasAll(['requestId', 'status', 'adminNote', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['requestId', 'status', 'adminNote', 'createdAt', 'updatedAt'])
+        && isValidCorrectionId(data.requestId)
+        && data.status is string
+        && data.status.size() >= 7
+        && data.status.size() <= 8
+        && (data.status == 'pending' || data.status == 'resolved')
+        && data.adminNote is string
+        && data.adminNote.size() <= 500
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
     }
 
     // ===============================================================
@@ -178,6 +261,92 @@ service cloud.firestore {
 
       allow delete: if isSignedIn()
         && isValidClientId(clientId)
+        && isAdmin();
+    }
+
+    // ===============================================================
+    // Collection: /correction_requests/{requestId}
+    // Officer-submitted data correction tickets (PII isolated to Admins)
+    // ===============================================================
+    match /correction_requests/{requestId} {
+      allow get: if isSignedIn()
+        && isValidCorrectionId(requestId)
+        && isAdmin();
+
+      allow list: if isSignedIn() && isAdmin();
+
+      // Public officers across 88 offices may submit new pending tickets with strict validation
+      allow create: if isValidCorrectionId(requestId)
+        && isValidCorrectionRequest(incoming())
+        && incoming().requestId == requestId
+        && incoming().status == 'pending'
+        && incoming().adminNote == ''
+        && incoming().resolvedBy == ''
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      // Admin-only status/note update (original report payload & createdAt are immutable)
+      allow update: if isSignedIn()
+        && isValidCorrectionId(requestId)
+        && isValidCorrectionRequest(incoming())
+        && incoming().requestId == existing().requestId
+        && incoming().employmentOffice == existing().employmentOffice
+        && incoming().region == existing().region
+        && incoming().workerId13 == existing().workerId13
+        && incoming().details == existing().details
+        && incoming().reporterName == existing().reporterName
+        && incoming().reporterPhone == existing().reporterPhone
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNote', 'resolvedBy', 'updatedAt'])
+          && (
+            (incoming().status == 'resolved' && incoming().resolvedBy == request.auth.uid)
+            || (incoming().status == 'pending' && incoming().resolvedBy == '')
+          )
+        );
+
+      allow delete: if isSignedIn()
+        && isValidCorrectionId(requestId)
+        && isAdmin();
+    }
+
+    // ===============================================================
+    // Collection: /correction_status/{requestId}
+    // Split-collection zero-PII status mirror (single-doc get by exact ID only)
+    // ===============================================================
+    match /correction_status/{requestId} {
+      // Exact-ID single-document lookup ONLY (zero PII; list strictly forbidden)
+      allow get: if isValidCorrectionId(requestId);
+      allow list: if false;
+
+      // Atomic create paired with /correction_requests/{requestId} (or Admin backfill)
+      allow create: if isValidCorrectionId(requestId)
+        && isValidCorrectionStatus(incoming())
+        && incoming().requestId == requestId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/correction_requests/$(requestId))
+        && (
+          isAdmin()
+          || (incoming().status == 'pending' && incoming().adminNote == '')
+        );
+
+      // Admin-only status/note update
+      allow update: if isSignedIn()
+        && isValidCorrectionId(requestId)
+        && isValidCorrectionStatus(incoming())
+        && incoming().requestId == existing().requestId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNote', 'updatedAt'])
+        );
+
+      allow delete: if isSignedIn()
+        && isValidCorrectionId(requestId)
         && isAdmin();
     }
   }

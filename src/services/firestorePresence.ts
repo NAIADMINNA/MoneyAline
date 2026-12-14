@@ -13,8 +13,8 @@ import {
 import { db, handleFirestoreError, OperationType } from '../firebase';
 
 export const CLIENT_PRESENCE_COLLECTION = 'client_presence';
-export const ONLINE_WINDOW_MS = 3 * 60 * 1000; // 3 minutes (2x 90s heartbeat interval)
-const HEARTBEAT_INTERVAL_MS = 90 * 1000;
+export const ONLINE_WINDOW_MS = 4 * 60 * 1000; // 4 minutes (2x 120s heartbeat interval)
+const HEARTBEAT_INTERVAL_MS = 120 * 1000;
 const PRESENCE_STORAGE_KEY = 'doe_presence_client_id_v1';
 const PRESENCE_CREATED_KEY = 'doe_presence_doc_created_v1';
 const MAX_DEVICE_LABEL_LENGTH = 60;

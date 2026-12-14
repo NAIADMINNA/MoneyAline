@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { 
   FileEdit, 
   BarChart3, 
@@ -10,7 +10,8 @@ import {
   RefreshCw,
   Users,
   Maximize2,
-  Minimize2
+  Minimize2,
+  CloudUpload
 } from 'lucide-react';
 import { DepositRecord } from './types/deposit';
 import { INITIAL_RECORDS, normalizeAlienCategory } from './data/initialData';
@@ -32,10 +33,8 @@ import {
 import { initAuth, googleSignIn, logoutGoogle, getSavedAccessToken, getSavedUser } from './services/googleAuth';
 import { 
   appendRecordToSheet, 
-  batchAppendRecordsToSheet, 
   getAppsScriptUrl, 
   appendRecordViaAppsScript,
-  batchAppendViaAppsScript,
   fetchRecordsFromSheet
 } from './services/googleSheets';
 import {
@@ -58,6 +57,54 @@ import {
 
 const STORAGE_KEY = 'doe_foreign_worker_deposits_v2';
 const MAX_LOCAL_CACHE_RECORDS = 300;
+const AUTO_SYNC_INTERVAL_SEC = 45;
+const AUTO_RETRY_INTERVAL_MS = 15000;
+
+function isPendingLocalRecord(record: DepositRecord): boolean {
+  return !record.syncedToSheet && !String(record.id || '').startsWith('sheet-rec-');
+}
+
+function getRecordMatchKey(record: DepositRecord): string {
+  const req = (record.requestNumber || '').trim();
+  const receipt = (record.receiptNumber || '').trim();
+  const employer = (record.employerName || '').trim();
+  return `${req}||${receipt}||${employer}`;
+}
+
+/**
+ * รวมข้อมูลที่ดึงมาจาก Google Sheet เข้ากับรายการในเครื่องที่ยังค้างส่ง (Auto-Retry Queue)
+ * เพื่อรับประกันว่ารายการที่ยังส่งไม่สำเร็จจะไม่มีวันถูกเขียนทับหายไประหว่างการรีเฟรชชีต
+ */
+function mergePulledWithPendingLocal(
+  prev: DepositRecord[],
+  pulled: DepositRecord[]
+): DepositRecord[] {
+  const pendingLocals = prev.filter(isPendingLocalRecord);
+  if (pendingLocals.length === 0) {
+    return pulled;
+  }
+
+  const pulledByKey = new Map<string, DepositRecord>();
+  for (const p of pulled) {
+    pulledByKey.set(getRecordMatchKey(p), p);
+  }
+
+  const stillPending = pendingLocals.filter((local) => {
+    const match = pulledByKey.get(getRecordMatchKey(local));
+    if (!match) return true;
+    const localWorkers = local.workers?.length || local.alienCount || 1;
+    const pulledWorkers = match.workers?.length || match.alienCount || 1;
+    return pulledWorkers < localWorkers;
+  });
+
+  if (stillPending.length === 0) {
+    return pulled;
+  }
+
+  const pendingKeys = new Set(stillPending.map(getRecordMatchKey));
+  const filteredPulled = pulled.filter((p) => !pendingKeys.has(getRecordMatchKey(p)));
+  return [...stillPending, ...filteredPulled];
+}
 
 /**
  * บันทึกข้อมูลแคชลง localStorage อย่างปลอดภัย ป้องกันปัญหา QuotaExceededError (5MB limit ของเบราว์เซอร์)
@@ -342,33 +389,57 @@ export default function App() {
     }, 4000);
   };
 
-  const handleSaveRecord = async (record: DepositRecord, printImmediately: boolean) => {
-    let savedRecord = { ...record };
+  const recordsRef = useRef<DepositRecord[]>(records);
+  useEffect(() => {
+    recordsRef.current = records;
+  }, [records]);
 
+  const isRetryingQueueRef = useRef<boolean>(false);
+  const [isRetryingQueue, setIsRetryingQueue] = useState<boolean>(false);
+  const unsyncedCount = records.filter(isPendingLocalRecord).length;
+
+  const handleSaveRecord = async (record: DepositRecord, printImmediately: boolean) => {
+    const initialRecord: DepositRecord = { ...record, syncedToSheet: false };
+
+    // บันทึกลง State และ localStorage ทันทีแบบปลอดภัยก่อนส่งขึ้น Google Sheet
+    // หากเกิดปัญหาเน็ตหลุดหรือ Google Sheet คิวเต็ม ข้อมูลจะไม่สูญหายและเข้าคิวส่งซ้ำอัตโนมัติทันที
+    setRecords(prev => [initialRecord, ...prev]);
     if (printImmediately) {
-      setSelectedReceipt(savedRecord);
+      setSelectedReceipt(initialRecord);
     }
 
-    // Auto-sync to Google Sheet:
     const webhookUrl = getAppsScriptUrl();
-    const workerCount = record.workers?.length || record.alienCount || 1;
+    const workerCount = initialRecord.workers?.length || initialRecord.alienCount || 1;
 
     if (webhookUrl) {
-      showToast(`บันทึกคำขอเลขที่ ${record.requestNumber} แล้ว กำลังส่งลง Google Sheet (${workerCount} คน)...`);
+      showToast(`บันทึกคำขอเลขที่ ${initialRecord.requestNumber} แล้ว กำลังส่งลง Google Sheet (${workerCount} คน)...`);
       try {
-        await appendRecordViaAppsScript(webhookUrl, record);
-        savedRecord.syncedToSheet = true;
-        showToast(`บันทึกและส่งข้อมูลแรงงาน ${workerCount} คนลง Google Sheet เรียบร้อยแล้ว (ผ่าน Webhook)`);
+        await appendRecordViaAppsScript(webhookUrl, initialRecord);
+        setRecords(prev => prev.map(r => r.id === initialRecord.id ? { ...r, syncedToSheet: true } : r));
+        setSelectedReceipt(prev => prev && prev.id === initialRecord.id ? { ...prev, syncedToSheet: true } : prev);
+        setLastSyncTime(new Date().toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
+        showToast(`บันทึกและยืนยันการส่งแรงงาน ${workerCount} คนลง Google Sheet ครบถ้วนแล้ว`);
       } catch (err: any) {
-        console.error('Webhook append error:', err);
-        showToast(`บันทึกในระบบแล้ว แต่ส่งเข้า Sheet ไม่สำเร็จ: ${err.message || 'โปรดลองใหม่'}`);
+        console.error('Webhook append error (queued for auto-retry):', err);
+        showToast(`บันทึกในเครื่องแล้ว (รอส่งเข้า Sheet) ระบบจะส่งซ้ำให้อัตโนมัติทุก 15 วินาที`);
       }
     } else if (accessToken) {
-      showToast(`บันทึกคำขอเลขที่ ${record.requestNumber} แล้ว กำลังส่งลง Google Sheet (${workerCount} คน)...`);
+      showToast(`บันทึกคำขอเลขที่ ${initialRecord.requestNumber} แล้ว กำลังส่งลง Google Sheet (${workerCount} คน)...`);
       try {
-        const result = await appendRecordToSheet(accessToken, record);
-        savedRecord.syncedToSheet = true;
-        savedRecord.sheetRow = result.sequenceNumber;
+        const result = await appendRecordToSheet(accessToken, initialRecord);
+        setRecords(prev =>
+          prev.map(r =>
+            r.id === initialRecord.id
+              ? { ...r, syncedToSheet: true, sheetRow: result.sequenceNumber }
+              : r
+          )
+        );
+        setSelectedReceipt(prev =>
+          prev && prev.id === initialRecord.id
+            ? { ...prev, syncedToSheet: true, sheetRow: result.sequenceNumber }
+            : prev
+        );
+        setLastSyncTime(new Date().toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
         showToast(`บันทึกและส่งข้อมูลแรงงาน ${workerCount} คนลง Google Sheet เรียบร้อยแล้ว (ลำดับที่ ${result.sequenceNumber})`);
       } catch (err: any) {
         console.error('Sheet append error:', err);
@@ -377,46 +448,12 @@ export default function App() {
           setAccessToken(null);
           showToast('สิทธิ์การเข้าถึงไม่เพียงพอ กรุณากด "เชื่อมต่อ Google Sheets" ด้านบนเพื่ออนุญาตสิทธิ์');
         } else {
-          showToast(`บันทึกในระบบแล้ว แต่ส่งเข้า Sheet ไม่สำเร็จ: ${errMsg || 'โปรดซิงค์ใหม่'}`);
+          showToast(`บันทึกในเครื่องแล้ว (รอส่งเข้า Sheet) ระบบจะส่งซ้ำให้อัตโนมัติ`);
         }
       }
     } else {
-      showToast(`⚠️ บันทึกในระบบเรียบร้อย (ยังไม่ได้ส่งเข้า Sheet เนื่องจากยังไม่ได้เชื่อมต่อ Google)`);
+      showToast(`บันทึกในเครื่องเรียบร้อย (ยังไม่ได้ตั้งค่าเชื่อมต่อ Google Sheet)`);
     }
-
-    setRecords(prev => [savedRecord, ...prev]);
-
-    // AUTO: ตรวจสอบและดึงข้อมูลอัปเดตสถิติภาพรวมหลังจากบันทึกรายการใหม่
-    // ใช้ Smart Merge เพื่อป้องกันไม่ให้ข้อมูลในเครื่องที่เพิ่งบันทึกถูกเขียนทับด้วยข้อมูลชีตที่ยังแคชอยู่
-    setTimeout(() => {
-      fetchRecordsFromSheet(accessToken).then((pulled) => {
-        if (pulled && pulled.length > 0) {
-          setRecords(prev => {
-            // สร้าง Map ของรายการในเครื่องเพื่อคงจำนวนแรงงานที่ถูกต้อง
-            const prevMap = new Map(prev.map(r => [r.requestNumber, r]));
-            const merged = pulled.map(p => {
-              const local = prevMap.get(p.requestNumber);
-              if (local && (local.workers?.length || 0) > (p.workers?.length || 0)) {
-                // หากข้อมูลในเครื่องมีรายชื่อแรงงานครบถ้วนกว่า ให้คงข้อมูลแรงงานในเครื่องไว้
-                return { 
-                  ...p, 
-                  workers: local.workers, 
-                  alienCount: local.alienCount, 
-                  totalAmount: local.totalAmount,
-                  thaiBahtText: local.thaiBahtText,
-                };
-              }
-              return p;
-            });
-            // รักษารายการที่อาจยังไม่อยู่ใน pulled
-            const pulledKeys = new Set(pulled.map(p => p.requestNumber));
-            const missingLocals = prev.filter(r => r.requestNumber && !pulledKeys.has(r.requestNumber));
-            return [...missingLocals, ...merged];
-          });
-          setLastSyncTime(new Date().toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
-        }
-      }).catch(() => {});
-    }, 4000);
   };
 
   const handleSyncSingleRecord = async (record: DepositRecord) => {
@@ -426,9 +463,9 @@ export default function App() {
       try {
         await appendRecordViaAppsScript(webhookUrl, record);
         setRecords(prev => prev.map(r => r.id === record.id ? { ...r, syncedToSheet: true } : r));
-        showToast(`ส่งคำขอเลขที่ ${record.requestNumber} ลง Google Sheet เรียบร้อยแล้ว`);
+        showToast(`ส่งคำขอเลขที่ ${record.requestNumber} ลง Google Sheet ครบถ้วนแล้ว`);
       } catch (err: any) {
-        showToast(`ส่งเข้า Sheet ไม่สำเร็จ: ${err.message || 'โปรดลองใหม่'}`);
+        showToast(`ส่งเข้า Sheet ไม่สำเร็จ: ${err.message || 'ระบบจะลองส่งซ้ำให้อัตโนมัติ'}`);
       }
       return;
     }
@@ -449,86 +486,168 @@ export default function App() {
     }
   };
 
-  const handleSyncAllUnsyncedRecords = async () => {
-    const unsynced = records.filter(r => !r.syncedToSheet);
-    if (unsynced.length === 0) {
-      showToast('ข้อมูลทั้งหมดถูกส่งลง Google Sheet เรียบร้อยแล้ว');
+  const retryPendingQueue = useCallback(async (showFeedbackToast = false) => {
+    if (isRetryingQueueRef.current) return;
+
+    const pending = recordsRef.current.filter(isPendingLocalRecord);
+    if (pending.length === 0) {
+      if (showFeedbackToast) {
+        showToast('ข้อมูลทั้งหมดถูกส่งลง Google Sheet เรียบร้อยแล้ว');
+      }
+      return;
+    }
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      if (showFeedbackToast) {
+        showToast('ขณะนี้ออฟไลน์ ระบบจะส่งข้อมูลค้างส่งให้อัตโนมัติทันทีที่เชื่อมต่ออินเทอร์เน็ต');
+      }
       return;
     }
 
     const webhookUrl = getAppsScriptUrl();
-    if (webhookUrl) {
-      showToast(`กำลังส่งข้อมูล ${unsynced.length} รายการลง Google Sheet ผ่าน Webhook...`);
-      try {
-        const count = await batchAppendViaAppsScript(webhookUrl, unsynced);
-        setRecords(prev => prev.map(r => ({ ...r, syncedToSheet: true })));
-        showToast(`ส่งข้อมูลทั้งหมด ${count} รายการลง Google Sheet เรียบร้อยแล้ว!`);
-      } catch (err: any) {
-        showToast(`เกิดข้อผิดพลาดในการส่งข้อมูล: ${err.message || 'โปรดลองใหม่'}`);
+    if (!webhookUrl && !accessToken) {
+      if (showFeedbackToast) {
+        showToast('กรุณากดเชื่อมต่อ Google Sheets ด้านบนก่อนส่งข้อมูล');
+        await handleGoogleLogin();
       }
       return;
     }
 
-    if (!accessToken) {
-      showToast('กรุณากดเชื่อมต่อ Google Sheets ด้านบนก่อนส่งข้อมูล');
-      await handleGoogleLogin();
-      return;
+    isRetryingQueueRef.current = true;
+    setIsRetryingQueue(true);
+
+    if (showFeedbackToast) {
+      showToast(`กำลังส่งข้อมูลค้างส่ง ${pending.length} รายการลง Google Sheet...`);
     }
 
-    showToast(`กำลังส่งข้อมูล ${unsynced.length} รายการลง Google Sheet...`);
+    let succeededCount = 0;
+    let failedCount = 0;
+    // ส่งเรียงจากรายการเก่าสุดไปใหม่สุดเพื่อรักษาลำดับใน Google Sheet
+    const orderedPending = [...pending].reverse();
+
     try {
-      if (accessToken) {
-        const result = await batchAppendRecordsToSheet(accessToken, unsynced);
-        setRecords(prev => prev.map(r => ({ ...r, syncedToSheet: true })));
-        showToast(`ส่งข้อมูลทั้งหมด ${result.count} รายการลง Google Sheet เรียบร้อยแล้ว`);
+      for (let i = 0; i < orderedPending.length; i++) {
+        const rec = orderedPending[i];
+        try {
+          if (webhookUrl) {
+            await appendRecordViaAppsScript(webhookUrl, rec);
+            setRecords(prev => prev.map(r => r.id === rec.id ? { ...r, syncedToSheet: true } : r));
+          } else if (accessToken) {
+            const result = await appendRecordToSheet(accessToken, rec);
+            setRecords(prev =>
+              prev.map(r =>
+                r.id === rec.id
+                  ? { ...r, syncedToSheet: true, sheetRow: result.sequenceNumber }
+                  : r
+              )
+            );
+          }
+          succeededCount++;
+        } catch (err) {
+          console.warn(`Auto-retry failed for ${rec.requestNumber || rec.id}:`, err);
+          failedCount++;
+          if (typeof navigator !== 'undefined' && !navigator.onLine) {
+            break;
+          }
+        }
+
+        if (i < orderedPending.length - 1) {
+          await new Promise(resolve => setTimeout(resolve, 350));
+        }
       }
-    } catch (err: any) {
-      showToast(`เกิดข้อผิดพลาดในการส่งข้อมูล: ${err.message || 'โปรดลองใหม่'}`);
+
+      if (succeededCount > 0) {
+        setLastSyncTime(new Date().toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
+        if (failedCount === 0) {
+          showToast(`ส่งข้อมูลค้างส่ง ${succeededCount} รายการเข้า Google Sheet ครบถ้วนแล้ว`);
+        } else if (showFeedbackToast) {
+          showToast(`ส่งสำเร็จ ${succeededCount} รายการ (ยังค้างส่งอีก ${failedCount} รายการ ระบบจะส่งซ้ำอัตโนมัติ)`);
+        }
+      } else if (showFeedbackToast && failedCount > 0) {
+        showToast(`ยังไม่สามารถส่งเข้า Google Sheet ได้ (${failedCount} รายการ) ระบบจะส่งซ้ำอัตโนมัติทุก 15 วินาที`);
+      }
+    } finally {
+      isRetryingQueueRef.current = false;
+      setIsRetryingQueue(false);
     }
+  }, [accessToken]);
+
+  const handleSyncAllUnsyncedRecords = async () => {
+    await retryPendingQueue(true);
   };
+
+  // PERSISTENT AUTO-RETRY QUEUE: ส่งซ้ำอัตโนมัติเฉพาะเมื่อมีรายการค้างส่ง (ทุก 15 วินาที + ทันทีเมื่อเน็ตกลับมา)
+  useEffect(() => {
+    if (unsyncedCount === 0) return;
+
+    const timer = setInterval(() => {
+      retryPendingQueue(false);
+    }, AUTO_RETRY_INTERVAL_MS);
+
+    const handleOnline = () => {
+      retryPendingQueue(false);
+    };
+
+    window.addEventListener('online', handleOnline);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('online', handleOnline);
+    };
+  }, [unsyncedCount, retryPendingQueue]);
 
   const [isRefreshingSheet, setIsRefreshingSheet] = useState(false);
   const [lastSyncTime, setLastSyncTime] = useState<string>(() => 
     new Date().toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
   );
-  const [syncCountdown, setSyncCountdown] = useState<number>(20);
+  const [syncCountdown, setSyncCountdown] = useState<number>(AUTO_SYNC_INTERVAL_SEC);
   const [isAutoSyncing, setIsAutoSyncing] = useState<boolean>(false);
 
-  // 100% AUTO ENGINE: ตรวจสอบและดึงข้อมูลล่าสุดอัตโนมัติทุก 20 วินาที อย่างแม่นยำ
+  // QUOTA-SAFE AUTO SYNC: ปิดการดึงข้อมูลซ้ำในหน้าแบบฟอร์ม (ลดโหลดและโควตา Google Apps Script >90%)
+  // ดึงอัตโนมัติเฉพาะเมื่อเปิดหน้าสถิติหรือทะเบียน ทุก 45 วินาที เฉพาะตอนเปิดหน้าจออยู่
   useEffect(() => {
+    if (activeTab === 'form') {
+      setIsAutoSyncing(false);
+      setSyncCountdown(AUTO_SYNC_INTERVAL_SEC);
+      return;
+    }
+
     let isMounted = true;
 
     const performSync = async (isBackground = false) => {
+      if (isBackground && typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        return;
+      }
       if (isBackground && isMounted) setIsAutoSyncing(true);
       try {
         const pulled = await fetchRecordsFromSheet(accessToken);
         if (isMounted && Array.isArray(pulled)) {
-          if (pulled.length > 0) {
-            setRecords(pulled);
-          } else if (accessToken) {
-            setRecords([]);
+          if (pulled.length > 0 || accessToken) {
+            setRecords(prev => mergePulledWithPendingLocal(prev, pulled));
           }
           setLastSyncTime(new Date().toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
         }
-      } catch (e) {
+      } catch {
         // Fallback gracefully
       } finally {
         if (isMounted) {
           setIsAutoSyncing(false);
-          setSyncCountdown(20);
+          setSyncCountdown(AUTO_SYNC_INTERVAL_SEC);
         }
       }
     };
 
-    // 1. ตรวจสอบทันทีเมื่อเปิดระบบหรือสลับหน้า
+    // 1. ดึงทันทีเมื่อเปิดหน้าสถิติ/ทะเบียน
     performSync(false);
 
-    // 2. ตรวจสอบอัตโนมัติทุก 20 วินาทีแบบนับถอยหลัง
+    // 2. นับถอยหลังดึงอัตโนมัติทุก 45 วินาที (หยุดนับเมื่อพับแท็บเบราว์เซอร์)
     const timer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        return;
+      }
       setSyncCountdown((prev) => {
         if (prev <= 1) {
           performSync(true);
-          return 20;
+          return AUTO_SYNC_INTERVAL_SEC;
         }
         return prev - 1;
       });
@@ -543,7 +662,7 @@ export default function App() {
   const handleRefreshSheet = async () => {
     setIsRefreshingSheet(true);
     try {
-      // Step 1: Try fetching directly (Supports Apps Script Webhook or Public Link without login)
+      // Step 1: Try fetching directly (Public gviz / OAuth / Apps Script fallback)
       let pulled = await fetchRecordsFromSheet(accessToken);
 
       // Step 2: If no data returned and not logged in, prompt Google Login
@@ -560,7 +679,8 @@ export default function App() {
         }
       }
 
-      setRecords(pulled);
+      setRecords(prev => mergePulledWithPendingLocal(prev, pulled));
+      setLastSyncTime(new Date().toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
       if (pulled.length > 0) {
         showToast(`ดึงข้อมูลจาก Google Sheet สำเร็จ: ปรับปรุงตรงกับฐานข้อมูล (${pulled.length} รายการ) เรียบร้อยแล้ว`);
       } else {
@@ -580,34 +700,25 @@ export default function App() {
     }
   };
 
-  // Auto-sync when user returns to this browser tab from Google Sheets
+  // Auto-sync when user returns to this browser tab on stats/ledger views
   useEffect(() => {
+    if (activeTab === 'form') return;
     const handleWindowFocus = () => {
-      if (accessToken) {
-        fetchRecordsFromSheet(accessToken)
-          .then((pulled) => {
-            setRecords(pulled);
-          })
-          .catch(() => {});
-      }
+      fetchRecordsFromSheet(accessToken)
+        .then((pulled) => {
+          if (Array.isArray(pulled) && (pulled.length > 0 || accessToken)) {
+            setRecords(prev => mergePulledWithPendingLocal(prev, pulled));
+            setLastSyncTime(new Date().toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
+          }
+        })
+        .catch(() => {});
     };
 
     window.addEventListener('focus', handleWindowFocus);
     return () => {
       window.removeEventListener('focus', handleWindowFocus);
     };
-  }, [accessToken]);
-
-  // Auto-sync when switching to the stats tab
-  useEffect(() => {
-    if (activeTab === 'stats' && accessToken) {
-      fetchRecordsFromSheet(accessToken)
-        .then((pulled) => {
-          setRecords(pulled);
-        })
-        .catch(() => {});
-    }
-  }, [activeTab, accessToken]);
+  }, [accessToken, activeTab]);
 
   const handleDeleteRecord = (id: string) => {
     setRecords(prev => prev.filter(r => r.id !== id));
@@ -616,7 +727,7 @@ export default function App() {
 
   const handlePullFromSheet = (sheetRecords: DepositRecord[]) => {
     const safeRecords = sheetRecords || [];
-    setRecords(safeRecords);
+    setRecords(prev => mergePulledWithPendingLocal(prev, safeRecords));
     if (safeRecords.length > 0) {
       showToast(`ดึงข้อมูลจาก Google Sheet สำเร็จ: ปรับปรุงตรงกับฐานข้อมูล (${safeRecords.length} รายการ) เรียบร้อยแล้ว`);
     } else {
@@ -851,6 +962,34 @@ export default function App() {
           record={selectedReceipt}
           onClose={() => setSelectedReceipt(null)}
         />
+      )}
+
+      {/* Pending Sync Queue Banner (แสดงเฉพาะเมื่อมีรายการรอส่งเข้า Google Sheet) */}
+      {unsyncedCount > 0 && (
+        <div className="fixed bottom-20 left-4 sm:bottom-6 sm:left-6 z-40 max-w-sm bg-[#FEF3C7] text-black px-4 py-3 rounded-xl border-3 border-black shadow-[4px_4px_0px_0px_#000000] flex items-center gap-3 print:hidden">
+          <div className="w-9 h-9 rounded-lg bg-[#F59E0B] border-2 border-black flex items-center justify-center shrink-0">
+            <CloudUpload className={`w-5 h-5 text-black stroke-[2.5] ${isRetryingQueue ? 'animate-bounce' : ''}`} />
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="text-xs font-black text-black leading-tight">
+              รอส่งเข้า Google Sheet ({unsyncedCount} รายการ)
+            </div>
+            <div className="text-[11px] font-bold text-neutral-800 mt-0.5 leading-snug">
+              {isRetryingQueue
+                ? 'กำลังส่งข้อมูลเข้าคิว Google Sheet...'
+                : 'บันทึกในเครื่องปลอดภัยแล้ว กำลังส่งซ้ำอัตโนมัติ'}
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={isRetryingQueue}
+            onClick={() => retryPendingQueue(true)}
+            className="px-3 py-1.5 rounded-lg border-2 border-black bg-[#FFE500] hover:bg-[#FDE047] disabled:opacity-60 text-black text-xs font-black shrink-0 shadow-[2px_2px_0px_0px_#000000] active:translate-x-[1px] active:translate-y-[1px] active:shadow-none cursor-pointer flex items-center gap-1"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 stroke-[2.5] ${isRetryingQueue ? 'animate-spin' : ''}`} />
+            <span>ส่งซ้ำทันที</span>
+          </button>
+        </div>
       )}
 
       {/* Toast Notification */}

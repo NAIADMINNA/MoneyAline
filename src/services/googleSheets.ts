@@ -728,31 +728,12 @@ export async function fetchRecordsFromSheet(
     }
   }
 
-  // Method 2: Google Apps Script Webhook (Zero Login required)
-  const webhookUrl = getAppsScriptUrl();
-  if (webhookUrl) {
-    try {
-      const scriptRes = await fetch(webhookUrl);
-      if (scriptRes.ok) {
-        const json = await scriptRes.json().catch(() => null);
-        if (json && json.status === 'success') {
-          if (Array.isArray(json.positions) && json.positions.length > 0) {
-            applyRemoteOfficerPositions(json.positions);
-          }
-          if (Array.isArray(json.values)) {
-            return parseRowsToRecords(json.values);
-          }
-        }
-      }
-    } catch (e) {
-      // ignore
-    }
-  }
-
-  // Method 3: Google Visualization API (Zero Login required if shared with "Anyone with link can view")
+  // Method 2: Google Visualization API (Zero Login & ZERO Apps Script quota usage!)
+  // ใช้เป็นช่องทางอ่านหลักเพื่อไม่ให้ไปแย่งคิวกับ Apps Script doPost เวลาหลายเครื่องบันทึกพร้อมกัน
   try {
+    const cacheBuster = Math.floor(Date.now() / 5000);
     const gvizRes = await fetch(
-      `https://docs.google.com/spreadsheets/d/${spreadsheetId}/gviz/tq?tqx=out:json`
+      `https://docs.google.com/spreadsheets/d/${spreadsheetId}/gviz/tq?tqx=out:json&_t=${cacheBuster}`
     );
     if (gvizRes.ok) {
       const text = await gvizRes.text();
@@ -774,7 +755,28 @@ export async function fetchRecordsFromSheet(
       }
     }
   } catch (e) {
-    // ignore
+    // fallback to Apps Script doGet below
+  }
+
+  // Method 3: Google Apps Script Webhook (Fallback only when gviz & OAuth are unavailable)
+  const webhookUrl = getAppsScriptUrl();
+  if (webhookUrl) {
+    try {
+      const scriptRes = await fetch(webhookUrl);
+      if (scriptRes.ok) {
+        const json = await scriptRes.json().catch(() => null);
+        if (json && json.status === 'success') {
+          if (Array.isArray(json.positions) && json.positions.length > 0) {
+            applyRemoteOfficerPositions(json.positions);
+          }
+          if (Array.isArray(json.values)) {
+            return parseRowsToRecords(json.values);
+          }
+        }
+      }
+    } catch (e) {
+      // ignore
+    }
   }
 
   return [];
@@ -811,82 +813,122 @@ export const setAppsScriptUrl = (url: string | null) => {
 };
 
 /**
- * Append record using Google Apps Script Webhook
- * ZERO LOGIN REQUIRED from any user or any device!
+ * Append record using Google Apps Script Webhook (High-Concurrency Verified Batch Mode)
+ * - Sends ALL workers of the record in ONE single atomic HTTP POST (cuts lock contention 5-10x)
+ * - Includes unique batchId for idempotent deduplication in Apps Script CacheService
+ * - Reads real JSON confirmation (no blind no-cors) + automatic exponential backoff retry with jitter
  */
 export async function appendRecordViaAppsScript(
   scriptUrl: string,
-  record: DepositRecord
-): Promise<{ status: string }> {
+  record: DepositRecord,
+  maxRetries = 4
+): Promise<{ status: string; writtenRows: number; duplicateSkipped?: boolean }> {
   const rowsData = formatRecordToRows(record, 1);
+  const batchId = String(record.id || `${record.requestNumber}_${record.receiptNumber}_${record.createdAt}`);
 
-  // หากมีแรงงาน 1 คน ส่งแถวเดียวตามปกติ
-  if (rowsData.length <= 1) {
-    const payload = {
-      action: 'append_row',
-      record,
-      rows: rowsData,
-      row: rowsData[0],
-      totalWorkers: 1,
-    };
+  const payload = {
+    action: 'append_rows_batch',
+    batchId,
+    expectedRows: rowsData.length,
+    rows: rowsData,
+    row: rowsData[0],
+    totalWorkers: rowsData.length,
+  };
 
-    await fetch(scriptUrl, {
-      method: 'POST',
-      mode: 'no-cors',
-      headers: {
-        'Content-Type': 'text/plain;charset=utf-8',
-      },
-      body: JSON.stringify(payload),
-    });
-  } else {
-    // หากมีแรงงานมากกว่า 1 คน (คนที่ 1, 2, ...):
-    // ส่งข้อมูลของแรงงานแต่ละคนแยกแถวทีละรายการ (Sequential Individual Rows)
-    // ส่งผลให้ไม่ว่า Google Apps Script ฝั่ง Google Sheets ของผู้ใช้จะเป็นเวอร์ชันเก่าหรือใหม่
-    // ข้อมูลของแรงงานทุกคนจะถูกแยกบันทึกเป็นคนละแถวบน Google Sheet เสมอ 100%!
-    // ไม่มีการนำข้อมูลไปขึ้นบรรทัดใหม่ซ้อนกันในเซลล์เดียว (1. \n 2.) อีกต่อไป
-    // และผู้ใช้ "ไม่ต้องคอยแก้ไขหรือกด Deploy สคริปต์ใหม่ใน Google Sheet" อีกเลย
-    for (let i = 0; i < rowsData.length; i++) {
-      const singleWorkerRow = rowsData[i];
-      const payload = {
-        action: 'append_row',
-        record,
-        rows: [singleWorkerRow],
-        row: singleWorkerRow,
-        workerIndex: i + 1,
-        totalWorkers: rowsData.length,
-      };
+  let lastErrorMessage = 'เซิร์ฟเวอร์ Google Sheet กำลังติดคิวหนาแน่น';
 
-      await fetch(scriptUrl, {
+  for (let attempt = 1; attempt <= maxRetries; attempt++) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 28000);
+
+    try {
+      const res = await fetch(scriptUrl, {
         method: 'POST',
-        mode: 'no-cors',
+        mode: 'cors',
+        redirect: 'follow',
         headers: {
           'Content-Type': 'text/plain;charset=utf-8',
         },
         body: JSON.stringify(payload),
+        signal: controller.signal,
       });
 
-      // หน่วงเวลาสั้นๆ ป้องกัน Lock collision บนเซิร์ฟเวอร์ Google Apps Script
-      if (i < rowsData.length - 1) {
-        await new Promise((r) => setTimeout(r, 200));
+      clearTimeout(timeoutId);
+
+      if (res.ok) {
+        const text = await res.text();
+        let json: any = null;
+        try {
+          json = JSON.parse(text);
+        } catch {
+          // Non-JSON HTML response (e.g. Google temporary overload page)
+          lastErrorMessage = 'Google Apps Script ตอบกลับผิดรูปแบบ (อาจกำลังโหลดสูง)';
+        }
+
+        if (json && json.status === 'success') {
+          const writtenRows = typeof json.count === 'number' ? json.count : rowsData.length;
+          // Verify all worker rows were written (unless deduplicated as already written)
+          if (writtenRows >= rowsData.length || json.duplicateSkipped) {
+            return {
+              status: 'success',
+              writtenRows,
+              duplicateSkipped: Boolean(json.duplicateSkipped),
+            };
+          }
+          lastErrorMessage = `บันทึกได้ไม่ครบจำนวน (${writtenRows}/${rowsData.length} แถว)`;
+        } else if (json && json.message) {
+          lastErrorMessage = String(json.message);
+        }
+      } else if (res.status === 429 || res.status >= 500) {
+        lastErrorMessage = `เซิร์ฟเวอร์ Google หนาแน่น (HTTP ${res.status})`;
+      } else {
+        lastErrorMessage = `ส่งข้อมูลไม่สำเร็จ (HTTP ${res.status})`;
       }
+    } catch (err: any) {
+      clearTimeout(timeoutId);
+      if (err?.name === 'AbortError') {
+        lastErrorMessage = 'หมดเวลารอตอบกลับจาก Google Sheet (Timeout)';
+      } else if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        lastErrorMessage = 'อุปกรณ์ไม่ได้เชื่อมต่ออินเทอร์เน็ต';
+        break; // No need to spin retries while offline; background queue will retry on 'online'
+      } else {
+        lastErrorMessage = err?.message || 'เชื่อมต่อ Google Apps Script ไม่สำเร็จ';
+      }
+    }
+
+    if (attempt < maxRetries) {
+      // Exponential backoff + random jitter to spread concurrent offices smoothly
+      const jitter = Math.floor(Math.random() * 900);
+      const delay = 1000 * Math.pow(2, attempt - 1) + jitter;
+      await new Promise((resolve) => setTimeout(resolve, delay));
     }
   }
 
-  return { status: 'success' };
+  throw new Error(lastErrorMessage);
 }
 
 /**
- * Batch append multiple records via Google Apps Script Webhook
+ * Batch append multiple records via Google Apps Script Webhook (Verified Sequential Queue)
  */
 export async function batchAppendViaAppsScript(
   scriptUrl: string,
   records: DepositRecord[]
 ): Promise<number> {
   let count = 0;
-  for (const record of records) {
-    await appendRecordViaAppsScript(scriptUrl, record);
-    count++;
-    await new Promise((r) => setTimeout(r, 200));
+  let lastErr: Error | null = null;
+  for (let i = 0; i < records.length; i++) {
+    try {
+      await appendRecordViaAppsScript(scriptUrl, records[i], 3);
+      count++;
+    } catch (err: any) {
+      lastErr = err instanceof Error ? err : new Error(String(err));
+    }
+    if (i < records.length - 1) {
+      await new Promise((r) => setTimeout(r, 350));
+    }
+  }
+  if (count === 0 && lastErr) {
+    throw lastErr;
   }
   return count;
 }
@@ -1116,4 +1158,165 @@ export async function fetchOfficerPositionsFromSheet(
   return null;
 }
 
+export interface CorrectionAppsScriptPayload {
+  requestId: string;
+  employmentOffice: string;
+  region: string;
+  workerId13: string;
+  details: string;
+  reporterName: string;
+  reporterPhone: string;
+}
+
+export interface CorrectionAppsScriptResult {
+  ok: boolean;
+  sheetSaved: boolean;
+  message?: string;
+}
+
+/**
+ * ส่งคำร้องแจ้งแก้ไขข้อมูลไปยัง Google Apps Script Webhook (v2.1+)
+ * เพื่อบันทึกลงแท็บ "แจ้งแก้ไขข้อมูล" ใน Google Sheet
+ */
+export async function submitCorrectionViaAppsScript(
+  scriptUrl: string,
+  payload: CorrectionAppsScriptPayload
+): Promise<CorrectionAppsScriptResult> {
+  if (!scriptUrl) {
+    return { ok: false, sheetSaved: false, message: 'ยังไม่ได้ตั้งค่า Webhook URL' };
+  }
+
+  const bodyStr = JSON.stringify({
+    action: 'submit_correction_request',
+    requestId: payload.requestId,
+    employmentOffice: payload.employmentOffice,
+    region: payload.region,
+    workerId13: payload.workerId13,
+    details: payload.details,
+    reporterName: payload.reporterName,
+    reporterPhone: payload.reporterPhone,
+  });
+
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 16000);
+    try {
+      const res = await fetch(scriptUrl, {
+        method: 'POST',
+        mode: 'cors',
+        redirect: 'follow',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: bodyStr,
+        signal: controller.signal,
+      });
+
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+
+      const text = await res.text();
+      let json: any = null;
+      try {
+        json = JSON.parse(text);
+      } catch {
+        json = null;
+      }
+
+      if (json && json.status === 'success' && json.correctionSaved) {
+        return {
+          ok: true,
+          sheetSaved: true,
+          message: json.message,
+        };
+      }
+
+      return {
+        ok: false,
+        sheetSaved: false,
+        message: json?.message || 'Apps Script ยังเป็นเวอร์ชันเดิม (ยังไม่ได้เปิดรับฟอร์มแจ้งแก้ไข)',
+      };
+    } catch (err: any) {
+      if (attempt === 2) {
+        return {
+          ok: false,
+          sheetSaved: false,
+          message: err?.message || 'เชื่อมต่อ Webhook ไม่สำเร็จ',
+        };
+      }
+      await new Promise((r) => setTimeout(r, 900));
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  }
+
+  return { ok: false, sheetSaved: false };
+}
+
+export interface UpdateCorrectionSheetStatusPayload {
+  requestId: string;
+  status: 'pending' | 'resolved';
+  adminNote?: string;
+}
+
+export interface UpdateCorrectionSheetStatusResult {
+  ok: boolean;
+  sheetUpdated: boolean;
+  message?: string;
+}
+
+/**
+ * อัปเดตสถานะในแท็บ "แจ้งแก้ไขข้อมูล" ของ Google Sheet ให้ตรงกับสถานะในกล่องแอดมิน (Apps Script v2.2+)
+ */
+export async function updateCorrectionStatusViaAppsScript(
+  scriptUrl: string,
+  payload: UpdateCorrectionSheetStatusPayload
+): Promise<UpdateCorrectionSheetStatusResult> {
+  if (!scriptUrl) {
+    return { ok: false, sheetUpdated: false, message: 'ยังไม่ได้ตั้งค่า Webhook URL' };
+  }
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 14000);
+  try {
+    const res = await fetch(scriptUrl, {
+      method: 'POST',
+      mode: 'cors',
+      redirect: 'follow',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({
+        action: 'update_correction_status',
+        requestId: payload.requestId,
+        status: payload.status,
+        adminNote: payload.adminNote || '',
+      }),
+      signal: controller.signal,
+    });
+
+    if (!res.ok) {
+      return { ok: false, sheetUpdated: false, message: `HTTP ${res.status}` };
+    }
+
+    const text = await res.text();
+    let json: any = null;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      json = null;
+    }
+
+    if (json && json.status === 'success' && json.statusUpdated) {
+      return { ok: true, sheetUpdated: true };
+    }
+
+    return {
+      ok: false,
+      sheetUpdated: false,
+      message: json?.message || 'Apps Script ยังเป็นเวอร์ชันเดิมหรือไม่พบรหัสเรื่องในชีต',
+    };
+  } catch (err: any) {
+    return { ok: false, sheetUpdated: false, message: err?.message || 'เชื่อมต่อ Webhook ไม่สำเร็จ' };
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
 

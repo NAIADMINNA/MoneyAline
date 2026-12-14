@@ -83,6 +83,7 @@ import {
   sortOfficerPositionsAlphabetically,
   OFFICER_POSITIONS_EVENT,
 } from '../utils/officerPositionConfig';
+import { AdminCorrectionInbox } from './AdminCorrectionInbox';
 
 interface GoogleSheetsBarProps {
   user: User | null;
@@ -451,7 +452,8 @@ export const GoogleSheetsBar: React.FC<GoogleSheetsBarProps> = ({
 
   const sheetUrl = `https://docs.google.com/spreadsheets/d/${SPREADSHEET_ID}/edit`;
 
-  const appsScriptSnippet = `function getPositionsList_(ss) {
+  const appsScriptSnippet = `// === DOE Deposit System Webhook v2.2 (Batch + Dedup + Correction Tab & Status Sync) ===
+function getPositionsList_(ss) {
   var posSheet = ss.getSheetByName('Positions');
   if (!posSheet || posSheet.getLastRow() <= 1) return null;
   var vals = posSheet.getRange(2, 1, posSheet.getLastRow() - 1, 1).getDisplayValues();
@@ -488,18 +490,18 @@ function doGet(e) {
 
 function doPost(e) {
   var lock = LockService.getScriptLock();
-  // รอคิวได้สูงสุด 30 วินาที ป้องกันข้อมูลชนกันหรือคำขอตกหล่น 100%
-  var success = lock.tryLock(30000);
-  if (!success) {
+  // รอคิวสูงสุด 30 วินาที ป้องกันหลายเครื่องเขียนทับแถวกัน
+  var locked = lock.tryLock(30000);
+  if (!locked) {
     return ContentService.createTextOutput(JSON.stringify({ status: "error", message: "Server busy, lock timeout" }))
       .setMimeType(ContentService.MimeType.JSON);
   }
 
   try {
     var ss = SpreadsheetApp.getActiveSpreadsheet();
-    var data = JSON.parse(e.postData.contents);
+    var data = JSON.parse((e && e.postData && e.postData.contents) ? e.postData.contents : '{}');
 
-    // กรณีแอดมินเพิ่ม/ลบรายการตำแหน่งเจ้าหน้าที่ -> เก็บในแท็บ "Positions" เพื่อให้ทุกเครื่องซิงค์ตรงกัน
+    // กรณีแอดมินเพิ่ม/ลบรายการตำแหน่งเจ้าหน้าที่ -> เก็บในแท็บ "Positions"
     if (data.action === 'save_positions' && Array.isArray(data.positions)) {
       var posSheet = ss.getSheetByName('Positions');
       if (!posSheet) {
@@ -517,33 +519,166 @@ function doPost(e) {
         .setMimeType(ContentService.MimeType.JSON);
     }
 
-    var sheet = ss.getSheets()[0];
-    
-    // ตรวจสอบหัวตารางถ้าเพิ่งสร้างใหม่
-    if (sheet.getLastRow() === 0) {
-      sheet.appendRow([
-        'ลำดับที่', 'วันที่ชำระเงิน', 'เลขที่คำขอ', 'เล่มที่ใบเสร็จ', 'เลขที่ใบเสร็จ',
-        'ประเภทนายจ้าง', 'เลขประจำตัวผู้เสียภาษี/บัตรประชาชน',
-        'ชื่อนายจ้าง/สถานประกอบการ', 'เบอร์โทรศัพท์',
-        'ประเภทคนต่างด้าว', 'จำนวนแรงงาน (คน)', 'อัตราต่อคน (บาท)', 'จำนวนเงินรวม (บาท)',
-        'จำนวนเงินตัวอักษร', 'เลขประจำตัวคนต่างด้าว (13 หลัก)', 'ชื่อ-นามสกุลคนต่างด้าว', 'สัญชาติ',
-        'สำนักงานจัดหางานที่รับคำขอ', 'เจ้าหน้าที่ผู้รับเงิน', 'ตำแหน่งเจ้าหน้าที่', 'หมายเหตุ', 'Timestamp'
-      ]);
+    // กรณีเจ้าหน้าที่แจ้งแก้ไขข้อมูลที่บันทึกผิดผ่านหุ่นยนต์ JEABNAKUB -> บันทึกลงแท็บ "แจ้งแก้ไขข้อมูล"
+    if (data.action === 'submit_correction_request') {
+      var corrSheet = ss.getSheetByName('แจ้งแก้ไขข้อมูล');
+      if (!corrSheet) {
+        corrSheet = ss.insertSheet('แจ้งแก้ไขข้อมูล');
+      }
+      var corrHeaders = [
+        'ลำดับ', 'วัน-เวลาที่แจ้ง', 'รหัสเรื่อง', 'สำนักงานจัดหางาน', 'ภูมิภาค',
+        'เลขประจำตัวแรงงาน (13 หลัก)', 'รายละเอียดที่ต้องการแก้ไข',
+        'ชื่อผู้แจ้ง', 'เบอร์โทรศัพท์ผู้แจ้ง', 'สถานะ', 'หมายเหตุแอดมิน', 'วัน-เวลาที่อัปเดตสถานะ'
+      ];
+      if (corrSheet.getLastRow() === 0) {
+        corrSheet.getRange(1, 1, 1, corrHeaders.length).setValues([corrHeaders]);
+      }
+
+      var nowStr = Utilities.formatDate(new Date(), 'Asia/Bangkok', 'dd/MM/yyyy HH:mm:ss');
+      var nextRow = corrSheet.getLastRow() + 1;
+      var workerIdText = String(data.workerId13 || '').replace(/\\D/g, '').slice(0, 13);
+      var phoneText = String(data.reporterPhone || '').trim();
+      var corrRow = [
+        nextRow - 1,
+        nowStr,
+        String(data.requestId || ''),
+        String(data.employmentOffice || ''),
+        String(data.region || ''),
+        "'" + workerIdText,
+        String(data.details || ''),
+        String(data.reporterName || ''),
+        "'" + phoneText,
+        'รอดำเนินการ',
+        '',
+        ''
+      ];
+      corrSheet.getRange(nextRow, 1, 1, corrRow.length).setValues([corrRow]);
+      SpreadsheetApp.flush();
+
+      return ContentService.createTextOutput(JSON.stringify({
+        status: "success",
+        correctionSaved: true,
+        row: nextRow,
+        version: "v2.2-batch"
+      })).setMimeType(ContentService.MimeType.JSON);
     }
-    
-    // รองรับทั้งแบบแยก 1 แถวต่อแรงงาน (rows) และแบบแถวเดียวเดิม (row)
-    var rows = data.rows || (data.row ? [data.row] : []);
-    for (var i = 0; i < rows.length; i++) {
-      var r = rows[i];
-      if (r && r.length > 0) {
-        r[0] = sheet.getLastRow(); // ลำดับที่รันตามแถวจริง
-        sheet.appendRow(r);
+
+    // กรณีแอดมินกด "แก้ไขแล้ว" / เปลี่ยนสถานะ -> อัปเดตคอลัมน์สถานะและหมายเหตุในแท็บ "แจ้งแก้ไขข้อมูล" ให้อัตโนมัติ
+    if (data.action === 'update_correction_status') {
+      var corrSheetUpd = ss.getSheetByName('แจ้งแก้ไขข้อมูล');
+      if (!corrSheetUpd || corrSheetUpd.getLastRow() <= 1) {
+        return ContentService.createTextOutput(JSON.stringify({ status: "error", message: "Correction sheet not found" }))
+          .setMimeType(ContentService.MimeType.JSON);
+      }
+
+      var targetId = String(data.requestId || '').trim();
+      var idColValues = corrSheetUpd.getRange(2, 3, corrSheetUpd.getLastRow() - 1, 1).getDisplayValues();
+      var foundRow = -1;
+      for (var k = 0; k < idColValues.length; k++) {
+        if (String(idColValues[k][0] || '').trim() === targetId) {
+          foundRow = k + 2;
+          break;
+        }
+      }
+
+      if (foundRow === -1) {
+        return ContentService.createTextOutput(JSON.stringify({ status: "error", message: "Request ID not found in sheet" }))
+          .setMimeType(ContentService.MimeType.JSON);
+      }
+
+      // เติมหัวคอลัมน์ K-L หากเป็นชีตเก่าที่สร้างไว้ 10 คอลัมน์
+      if (corrSheetUpd.getLastColumn() < 12) {
+        corrSheetUpd.getRange(1, 11, 1, 2).setValues([['หมายเหตุแอดมิน', 'วัน-เวลาที่อัปเดตสถานะ']]);
+      }
+
+      var statusLabel = data.status === 'resolved' ? 'แก้ไขแล้ว' : 'รอดำเนินการ';
+      var updTimeStr = Utilities.formatDate(new Date(), 'Asia/Bangkok', 'dd/MM/yyyy HH:mm:ss');
+      corrSheetUpd.getRange(foundRow, 10, 1, 3).setValues([[
+        statusLabel,
+        String(data.adminNote || '').trim(),
+        updTimeStr
+      ]]);
+      SpreadsheetApp.flush();
+
+      return ContentService.createTextOutput(JSON.stringify({
+        status: "success",
+        statusUpdated: true,
+        row: foundRow,
+        version: "v2.2-batch"
+      })).setMimeType(ContentService.MimeType.JSON);
+    }
+
+    // ป้องกันการบันทึกซ้ำ (Idempotency) เมื่อระบบส่งซ้ำอัตโนมัติด้วย batchId เดิม
+    var cache = CacheService.getScriptCache();
+    var batchId = data.batchId ? String(data.batchId).trim() : '';
+    var cacheKey = batchId ? ('batch_' + batchId.slice(0, 120)) : '';
+    if (cacheKey) {
+      var existingCount = cache.get(cacheKey);
+      if (existingCount) {
+        return ContentService.createTextOutput(JSON.stringify({
+          status: "success",
+          count: Number(existingCount) || 1,
+          duplicateSkipped: true,
+          version: "v2-batch"
+        })).setMimeType(ContentService.MimeType.JSON);
       }
     }
-    SpreadsheetApp.flush(); // บันทึกลงชีตทันที
-    
-    return ContentService.createTextOutput(JSON.stringify({ status: "success", count: rows.length }))
-      .setMimeType(ContentService.MimeType.JSON);
+
+    var sheet = ss.getSheets()[0];
+    var headers = [
+      'ลำดับที่', 'วันที่ชำระเงิน', 'เลขที่คำขอ', 'เล่มที่ใบเสร็จ', 'เลขที่ใบเสร็จ',
+      'ประเภทนายจ้าง', 'เลขประจำตัวผู้เสียภาษี/บัตรประชาชน',
+      'ชื่อนายจ้าง/สถานประกอบการ', 'เบอร์โทรศัพท์',
+      'ประเภทคนต่างด้าว', 'จำนวนแรงงาน (คน)', 'อัตราต่อคน (บาท)', 'จำนวนเงินรวม (บาท)',
+      'จำนวนเงินตัวอักษร', 'เลขประจำตัวคนต่างด้าว (13 หลัก)', 'ชื่อ-นามสกุลคนต่างด้าว', 'สัญชาติ',
+      'สำนักงานจัดหางานที่รับคำขอ', 'เจ้าหน้าที่ผู้รับเงิน', 'ตำแหน่งเจ้าหน้าที่', 'หมายเหตุ', 'Timestamp'
+    ];
+
+    if (sheet.getLastRow() === 0) {
+      sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+    }
+
+    // รองรับทั้งแบบกลุ่มแรงงานหลายแถว (rows) และแถวเดียว (row)
+    var rawRows = Array.isArray(data.rows) ? data.rows : (Array.isArray(data.row) ? [data.row] : []);
+    var numCols = headers.length;
+    for (var c = 0; c < rawRows.length; c++) {
+      if (Array.isArray(rawRows[c]) && rawRows[c].length > numCols) {
+        numCols = rawRows[c].length;
+      }
+    }
+
+    var startRow = sheet.getLastRow() + 1;
+    var cleanRows = [];
+    for (var i = 0; i < rawRows.length; i++) {
+      var r = rawRows[i];
+      if (!Array.isArray(r) || r.length === 0) continue;
+      var normalized = [];
+      for (var col = 0; col < numCols; col++) {
+        normalized.push(col < r.length && r[col] !== undefined && r[col] !== null ? r[col] : '');
+      }
+      normalized[0] = (startRow - 1) + cleanRows.length; // ลำดับที่ต่อเนื่องแม่นยำตามแถวจริง
+      cleanRows.push(normalized);
+    }
+
+    if (cleanRows.length === 0) {
+      return ContentService.createTextOutput(JSON.stringify({ status: "error", message: "No rows provided" }))
+        .setMimeType(ContentService.MimeType.JSON);
+    }
+
+    // เขียนข้อมูลทุกแถวพร้อมกันในคำสั่งเดียว (เร็วกว่า appendRow 5-10 เท่า และลดเวลาถือ Lock)
+    sheet.getRange(startRow, 1, cleanRows.length, numCols).setValues(cleanRows);
+    SpreadsheetApp.flush();
+
+    if (cacheKey) {
+      cache.put(cacheKey, String(cleanRows.length), 21600); // จำรหัสชุดงาน 6 ชม. กันซ้ำเมื่อ Retry
+    }
+
+    return ContentService.createTextOutput(JSON.stringify({
+      status: "success",
+      count: cleanRows.length,
+      startRow: startRow,
+      version: "v2-batch"
+    })).setMimeType(ContentService.MimeType.JSON);
   } catch (err) {
     return ContentService.createTextOutput(JSON.stringify({ status: "error", message: err.toString() }))
       .setMimeType(ContentService.MimeType.JSON);
@@ -990,7 +1125,7 @@ function doPost(e) {
               </button>
             </div>
 
-            {/* Auto-Sync 20s Status inside Webhook Management */}
+            {/* Auto-Sync Quota-Safe Status inside Webhook Management */}
             <div className="mt-4 bg-[#D1FAE5] border-2 border-black rounded-xl p-3 flex flex-wrap items-center justify-between gap-3 shadow-[4px_4px_0px_0px_#000000]">
               <div className="flex items-center gap-2.5">
                 <span className="relative flex h-3 w-3">
@@ -998,14 +1133,14 @@ function doPost(e) {
                   <span className="relative inline-flex rounded-full h-3 w-3 bg-emerald-700 border border-black"></span>
                 </span>
                 <div>
-                  <div className="text-xs font-black text-black flex items-center gap-1.5">
-                    <span>ระบบตรวจสอบอัตโนมัติ (AUTO-SYNC)</span>
+                  <div className="text-xs font-black text-black flex items-center gap-1.5 flex-wrap">
+                    <span>ระบบซิงค์ประหยัดโควตา (QUOTA-SAFE SYNC)</span>
                     <span className="text-[10px] bg-[#FFE500] text-black border border-black px-2 py-0.5 rounded font-mono font-black">
-                      ทุก 20 วินาที
+                      ทุก 45 วินาที (เฉพาะหน้าสถิติ)
                     </span>
                   </div>
                   <div className="text-[11px] text-slate-900 font-bold mt-0.5">
-                    ระบบดึงข้อมูลและรายงานผลล่าสุดจาก Google Sheet อัตโนมัติทุก 20 วินาที
+                    หยุดดึงชีตขณะกรอกฟอร์ม + ส่งแรงงานแบบชุดเดียว (Batch) + ส่งซ้ำอัตโนมัติเมื่อคิวเต็ม
                   </div>
                 </div>
               </div>
@@ -1015,9 +1150,21 @@ function doPost(e) {
               </div>
             </div>
 
+            {/* กล่องรายการแจ้งข้อมูลที่บันทึกผิดแบบ Real-time (JEABNAKUB Admin Inbox) */}
+            <div className="mt-4">
+              <AdminCorrectionInbox
+                isAdminSignedIn={Boolean(firebaseUser)}
+                isModalOpen={Boolean(showWebhookModal)}
+                onAdminSignIn={async () => {
+                  await handleFirebaseAdminSignIn();
+                }}
+                onNotify={onNotify}
+              />
+            </div>
+
             <div className="mt-4 space-y-4 text-xs text-slate-900">
               <p className="text-slate-900 font-medium leading-relaxed">
-                ตามระบบมาตรฐานของ Google หากใช้ Google OAuth แต่ละคนจะต้องล็อกอินบัญชี Google ของตนเอง <strong className="bg-[#FFE500] px-1 border border-black text-black font-black">แต่ถ้าต้องการให้เป็น Web App สาธารณะที่เจ้าหน้าที่ทุกคนเปิดเข้ามาแล้วกรอกข้อมูลส่งเข้า Google Sheet ได้ทันที 100% โดยไม่ต้องล็อกอิน</strong> สามารถเปิดใช้งานผ่าน <strong>Google Apps Script Webhook</strong> ตาม 4 ขั้นตอนนี้ครับ:
+                ตามระบบมาตรฐานของ Google หากใช้ Google OAuth แต่ละคนจะต้องล็อกอินบัญชี Google ของตนเอง <strong className="bg-[#FFE500] px-1 border border-black text-black font-black">แต่ถ้าต้องการให้เป็น Web App สาธารณะที่เจ้าหน้าที่ทุกคนเปิดเข้ามาแล้วกรอกข้อมูลส่งเข้า Google Sheet ได้ทันที 100% โดยไม่ต้องล็อกอิน</strong> สามารถเปิดใช้งานผ่าน <strong>Google Apps Script Webhook v2 (High-Concurrency Batch)</strong> ตาม 4 ขั้นตอนนี้ครับ:
               </p>
 
               <div className="bg-white p-4 rounded-xl border-2 border-black shadow-[4px_4px_0px_0px_#000000] space-y-3.5">
@@ -1031,15 +1178,17 @@ function doPost(e) {
                 <div className="flex items-start gap-2.5">
                   <span className="w-6 h-6 rounded-md bg-[#E9D5FF] border-2 border-black text-black font-black flex items-center justify-center text-[11px] shrink-0 mt-0.5 shadow-[1px_1px_0px_0px_#000000]">2</span>
                   <div className="w-full">
-                    <div className="flex items-center justify-between mb-1.5">
-                      <span className="font-black text-black">ลบโค้ดเดิม แล้วนำโค้ดนี้ไปวาง:</span>
+                    <div className="flex items-center justify-between mb-1.5 gap-2 flex-wrap">
+                      <span className="font-black text-black">
+                        ลบโค้ดเดิม แล้วนำโค้ด <span className="bg-[#6EE7B7] px-1.5 py-0.5 rounded border border-black text-[10px]">v2 Batch + กันซ้ำ</span> นี้ไปวาง:
+                      </span>
                       <button
                         type="button"
                         onClick={handleCopyCode}
                         className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#FFE500] hover:bg-[#facc15] border-2 border-black text-black text-[11px] font-black transition cursor-pointer shadow-[2px_2px_0px_0px_#000000]"
                       >
                         {copiedCode ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
-                        <span>{copiedCode ? 'คัดลอกแล้ว!' : 'คัดลอกโค้ด'}</span>
+                        <span>{copiedCode ? 'คัดลอกแล้ว!' : 'คัดลอกโค้ด v2'}</span>
                       </button>
                     </div>
                     <pre className="bg-slate-900 text-[#FFE500] p-3 rounded-lg text-[11px] overflow-x-auto font-mono max-h-36 border-2 border-black">
@@ -1054,15 +1203,15 @@ function doPost(e) {
                     <span className="font-black text-black">กด Deploy (ทำให้ใช้งานได้):</span>
                     <div className="mt-1 space-y-2 text-slate-800">
                       <div className="p-2.5 rounded-lg bg-[#F3E8FF] border-2 border-black text-[11px] space-y-1">
-                        <strong className="text-black block font-black">กรณีเคยเชื่อมต่อไว้แล้ว (ต้องการอัปเดตให้แยกแถวละ 1 คน):</strong>
+                        <strong className="text-black block font-black">กรณีเคยเชื่อมต่อไว้แล้ว (อัปเกรดเป็น v2 เขียนแบบกลุ่มเร็วขึ้น 5–10 เท่า + กันข้อมูลซ้ำ):</strong>
                         <ol className="list-decimal pl-4 space-y-0.5 text-slate-900 font-medium">
                           <li>กดปุ่มสีน้ำเงิน <strong>ทำให้ใช้งานได้ (Deploy)</strong> &gt; <strong>การจัดการการทำให้ใช้งานได้ (Manage deployments)</strong></li>
-                          <li>กดที่รูป <strong>ดินสอ (แก้ไข / Edit)</strong> ที่แถบการ Deploy ปัจจุบัน</li>
+                          <li>กดที่รูป <strong>ดินสอ (แก้ไข / Edit)</strong> ที่แถบการ Deploy ปัจจุบัน (URL เดิมไม่เปลี่ยน)</li>
                           <li>ในช่อง <strong>เวอร์ชัน (Version)</strong> คลิกเลือก <strong>"เวอร์ชันใหม่" (New version)</strong></li>
                           <li>กดปุ่ม <strong>ทำให้ใช้งานได้ (Deploy)</strong> ด้านล่างขวา</li>
                         </ol>
                         <span className="text-[10px] text-black block font-black mt-1">
-                          *(หากไม่เลือก "เวอร์ชันใหม่" Google จะยังคงรันโค้ดเก่า ทำให้ข้อมูลคนที่ 2 ซ้อนในแถวเดียวกัน)*
+                          *(ต้องเลือก "เวอร์ชันใหม่" เพื่อให้ Google รันโค้ด v2 ที่รองรับ setValues แบบชุดเดียวและป้องกันข้อมูลซ้ำด้วย batchId)*
                         </span>
                       </div>
 

@@ -1,0 +1,399 @@
+import React, { useState, useEffect, useMemo } from 'react';
+import {
+  Inbox,
+  CheckCircle2,
+  Clock,
+  Search,
+  Trash2,
+  Phone,
+  MapPin,
+  CreditCard,
+  AlertCircle,
+  RotateCcw,
+  Check,
+  ShieldCheck,
+  X,
+} from 'lucide-react';
+import {
+  CorrectionRequestRecord,
+  subscribeCorrectionRequestsForAdmin,
+  updateCorrectionRequestStatus,
+  deleteCorrectionRequest,
+} from '../services/firestoreCorrections';
+import {
+  getAppsScriptUrl,
+  updateCorrectionStatusViaAppsScript,
+} from '../services/googleSheets';
+import { formatWorkerId13Display } from '../data/employmentOffices';
+
+interface AdminCorrectionInboxProps {
+  isAdminSignedIn: boolean;
+  isModalOpen: boolean;
+  onAdminSignIn: () => Promise<void>;
+  onNotify: (message: string) => void;
+}
+
+function formatDateTimeThai(ms: number): string {
+  if (!ms) return 'เมื่อสักครู่';
+  return new Date(ms).toLocaleString('th-TH', {
+    day: '2-digit',
+    month: 'short',
+    year: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+export const AdminCorrectionInbox: React.FC<AdminCorrectionInboxProps> = ({
+  isAdminSignedIn,
+  isModalOpen,
+  onAdminSignIn,
+  onNotify,
+}) => {
+  const [items, setItems] = useState<CorrectionRequestRecord[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'resolved'>('pending');
+  const [searchTerm, setSearchTerm] = useState('');
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    if (!isModalOpen || !isAdminSignedIn) {
+      setItems([]);
+      setErrorMsg(null);
+      return;
+    }
+
+    setLoading(true);
+    setErrorMsg(null);
+
+    const unsubscribe = subscribeCorrectionRequestsForAdmin(
+      (records) => {
+        setItems(records);
+        setLoading(false);
+      },
+      (msg) => {
+        setErrorMsg(msg);
+        setLoading(false);
+      }
+    );
+
+    return () => {
+      unsubscribe();
+    };
+  }, [isModalOpen, isAdminSignedIn]);
+
+  const counts = useMemo(() => {
+    let pending = 0;
+    let resolved = 0;
+    for (const item of items) {
+      if (item.status === 'resolved') resolved++;
+      else pending++;
+    }
+    return { all: items.length, pending, resolved };
+  }, [items]);
+
+  const filteredItems = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    return items.filter((item) => {
+      if (statusFilter !== 'all' && item.status !== statusFilter) return false;
+      if (!q) return true;
+      return (
+        item.employmentOffice.toLowerCase().includes(q) ||
+        item.workerId13.includes(q.replace(/\D/g, '') || '__none__') ||
+        item.details.toLowerCase().includes(q) ||
+        item.reporterName.toLowerCase().includes(q) ||
+        item.reporterPhone.toLowerCase().includes(q) ||
+        item.requestId.toLowerCase().includes(q)
+      );
+    });
+  }, [items, statusFilter, searchTerm]);
+
+  const handleToggleStatus = async (item: CorrectionRequestRecord) => {
+    const nextStatus = item.status === 'resolved' ? 'pending' : 'resolved';
+    const noteToSave =
+      noteDrafts[item.requestId] !== undefined ? noteDrafts[item.requestId] : item.adminNote;
+
+    setBusyId(item.requestId);
+    try {
+      await updateCorrectionRequestStatus(item.requestId, nextStatus, noteToSave);
+
+      // ซิงค์สถานะกลับลงแท็บ "แจ้งแก้ไขข้อมูล" ใน Google Sheet อัตโนมัติ (ข้อ 3)
+      const webhookUrl = getAppsScriptUrl();
+      const sheetRes = webhookUrl
+        ? await updateCorrectionStatusViaAppsScript(webhookUrl, {
+            requestId: item.requestId,
+            status: nextStatus,
+            adminNote: noteToSave,
+          })
+        : { ok: false, sheetUpdated: false };
+
+      if (nextStatus === 'resolved') {
+        onNotify(
+          sheetRes.sheetUpdated
+            ? `แก้ไขเรื่อง ${item.requestId} แล้ว (แจ้งเตือนผู้แจ้ง + อัปเดต Google Sheet เรียบร้อย)`
+            : `แก้ไขเรื่อง ${item.requestId} แล้ว (ส่งแจ้งเตือนถึงผู้แจ้งแบบ Real-time เรียบร้อย)`
+        );
+      } else {
+        onNotify(
+          sheetRes.sheetUpdated
+            ? `เปลี่ยนเรื่อง ${item.requestId} เป็น "รอดำเนินการ" แล้ว (อัปเดต Google Sheet แล้ว)`
+            : `เปลี่ยนสถานะเรื่อง ${item.requestId} กลับเป็น "รอดำเนินการ" แล้ว`
+        );
+      }
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'ไม่สามารถอัปเดตสถานะได้');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleDelete = async (item: CorrectionRequestRecord) => {
+    if (!window.confirm(`ต้องการลบเรื่องแจ้งแก้ไข ${item.requestId} (${item.employmentOffice}) ออกจากกล่องข้อความใช่หรือไม่?`)) {
+      return;
+    }
+    setBusyId(item.requestId);
+    try {
+      await deleteCorrectionRequest(item.requestId);
+      onNotify(`ลบรายการแจ้งแก้ไข ${item.requestId} เรียบร้อยแล้ว`);
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'ไม่สามารถลบรายการได้');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  return (
+    <div className="bg-[#EEF2FF] border-3 border-black rounded-xl p-4 space-y-3 shadow-[5px_5px_0px_0px_#000000]">
+      {/* Header Row */}
+      <div className="flex items-center justify-between flex-wrap gap-2 pb-2 border-b-2 border-black">
+        <div className="text-xs sm:text-sm font-black text-black flex items-center gap-2">
+          <span className="w-7 h-7 rounded-lg bg-[#60A5FA] border-2 border-black flex items-center justify-center shadow-[2px_2px_0px_0px_#000000]">
+            <Inbox className="w-4 h-4 text-black stroke-[2.5]" />
+          </span>
+          <span>กล่องรายการแจ้งข้อมูลที่บันทึกผิด (JEABNAKUB Real-time)</span>
+        </div>
+
+        <div className="text-[11px] font-black text-slate-800 tabular-nums">
+          รอดำเนินการ {counts.pending} · แก้ไขแล้ว {counts.resolved} · ทั้งหมด {counts.all}
+        </div>
+      </div>
+
+      {!isAdminSignedIn ? (
+        <div className="bg-white border-2 border-black rounded-xl p-3.5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+          <div className="text-xs font-bold text-slate-800 leading-relaxed">
+            <strong className="text-black font-black block">
+              ข้อมูลแจ้งแก้ไขมีเลข 13 หลักและเบอร์โทรผู้แจ้ง (ป้องกันสิทธิ์เฉพาะแอดมิน)
+            </strong>
+            กรุณาเข้าสู่ระบบบัญชีแอดมิน (Firebase) เพื่อดูรายการแจ้งแก้ไขแบบ Real-time และอัปเดตสถานะ
+          </div>
+          <button
+            type="button"
+            onClick={onAdminSignIn}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border-2 border-black bg-[#FFE500] hover:bg-[#FDE047] text-black text-xs font-black shadow-[2px_2px_0px_0px_#000000] cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <ShieldCheck className="w-4 h-4" />
+            <span>เข้าสู่ระบบแอดมิน</span>
+          </button>
+        </div>
+      ) : (
+        <>
+          {errorMsg && (
+            <div className="bg-[#FEE2E2] border-2 border-black rounded-lg p-2.5 flex items-start gap-2 text-xs font-black text-red-900">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-700" />
+              <span>{errorMsg}</span>
+            </div>
+          )}
+
+          {/* Filter & Search Bar */}
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2">
+            <div className="inline-flex items-center gap-1 p-1 bg-white border-2 border-black rounded-lg">
+              {(
+                [
+                  { id: 'pending', label: `รอดำเนินการ (${counts.pending})` },
+                  { id: 'resolved', label: `แก้ไขแล้ว (${counts.resolved})` },
+                  { id: 'all', label: `ทั้งหมด (${counts.all})` },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setStatusFilter(tab.id)}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-black transition cursor-pointer whitespace-nowrap tabular-nums ${
+                    statusFilter === tab.id
+                      ? 'bg-[#FFE500] text-black border border-black'
+                      : 'text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="relative flex-1 sm:max-w-[240px]">
+              <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                placeholder="ค้นหาสำนักงาน / เลข 13 หลัก / ชื่อ..."
+                className="w-full pl-8 pr-7 py-1.5 text-xs font-bold text-black bg-white border-2 border-black rounded-lg focus:outline-hidden"
+              />
+              {searchTerm && (
+                <button
+                  type="button"
+                  onClick={() => setSearchTerm('')}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-500 hover:text-black cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Ticket List */}
+          {loading ? (
+            <div className="bg-white border-2 border-black rounded-xl p-4 text-center text-xs font-bold text-slate-600">
+              กำลังโหลดรายการแจ้งแก้ไขข้อมูล...
+            </div>
+          ) : filteredItems.length === 0 ? (
+            <div className="bg-white border-2 border-black rounded-xl p-5 text-center space-y-1">
+              <div className="text-xs font-black text-black">
+                {statusFilter === 'pending'
+                  ? 'ไม่มีรายการค้างรอดำเนินการ'
+                  : 'ไม่พบรายการแจ้งแก้ไขข้อมูลตามเงื่อนไขนี้'}
+              </div>
+              <div className="text-[11px] font-bold text-slate-600">
+                เมื่อเจ้าหน้าที่ส่งเรื่องผ่านหุ่นยนต์ JEABNAKUB รายการจะเด้งขึ้นมาที่นี่ทันทีแบบ Real-time
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-2.5 max-h-80 overflow-y-auto pr-0.5">
+              {filteredItems.map((item) => {
+                const isResolved = item.status === 'resolved';
+                const isBusy = busyId === item.requestId;
+                const draftNote =
+                  noteDrafts[item.requestId] !== undefined ? noteDrafts[item.requestId] : item.adminNote;
+
+                return (
+                  <div
+                    key={item.requestId}
+                    className={`rounded-xl border-2 border-black p-3 space-y-2 transition ${
+                      isResolved ? 'bg-[#F0FDF4]' : 'bg-white'
+                    }`}
+                  >
+                    {/* Top Metadata Line */}
+                    <div className="flex items-start justify-between gap-2 flex-wrap">
+                      <div className="min-w-0">
+                        <div className="text-xs font-black text-black flex items-center gap-1.5 flex-wrap">
+                          <MapPin className="w-3.5 h-3.5 shrink-0" />
+                          <span>{item.employmentOffice}</span>
+                        </div>
+                        <div className="text-[11px] font-bold text-slate-600 mt-0.5 tabular-nums">
+                          {item.region} · {formatDateTimeThai(item.createdAtMs)} · รหัส{' '}
+                          <span className="font-mono text-black">{item.requestId}</span>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <span
+                          className={`inline-flex items-center gap-1 text-[11px] font-black px-2 py-0.5 rounded-md border border-black ${
+                            isResolved
+                              ? 'bg-[#6EE7B7] text-black'
+                              : 'bg-[#FDE68A] text-black'
+                          }`}
+                        >
+                          {isResolved ? (
+                            <>
+                              <CheckCircle2 className="w-3 h-3" />
+                              <span>แก้ไขแล้ว</span>
+                            </>
+                          ) : (
+                            <>
+                              <Clock className="w-3 h-3" />
+                              <span>รอดำเนินการ</span>
+                            </>
+                          )}
+                        </span>
+
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleDelete(item)}
+                          title="ลบรายการนี้"
+                          className="p-1 rounded-md border border-black bg-white hover:bg-[#FECACA] text-black disabled:opacity-50 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Worker ID & Reporter Info */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px] bg-slate-50 border border-slate-200 rounded-lg p-2">
+                      <div className="flex items-center gap-1.5 font-bold text-slate-800">
+                        <CreditCard className="w-3.5 h-3.5 text-black shrink-0" />
+                        <span>เลข 13 หลัก:</span>
+                        <span className="font-mono font-black text-black tabular-nums">
+                          {formatWorkerId13Display(item.workerId13)}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5 font-bold text-slate-800">
+                        <Phone className="w-3.5 h-3.5 text-black shrink-0" />
+                        <span className="truncate">
+                          {item.reporterName} ·{' '}
+                          <span className="font-mono text-black tabular-nums">{item.reporterPhone}</span>
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Details */}
+                    <div className="text-xs font-bold text-black whitespace-pre-wrap leading-relaxed bg-[#FFFDF7] border border-black/15 rounded-lg p-2.5">
+                      {item.details}
+                    </div>
+
+                    {/* Admin Note + Action Button */}
+                    <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pt-0.5">
+                      <input
+                        type="text"
+                        maxLength={500}
+                        value={draftNote}
+                        onChange={(e) =>
+                          setNoteDrafts((prev) => ({ ...prev, [item.requestId]: e.target.value }))
+                        }
+                        placeholder="หมายเหตุแอดมิน (เช่น แก้ไขในชีตแถวที่ 42 แล้ว)..."
+                        className="flex-1 px-2.5 py-1.5 text-[11px] font-bold text-black bg-white border border-black rounded-lg focus:outline-hidden"
+                      />
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => handleToggleStatus(item)}
+                        className={`inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border-2 border-black text-[11px] font-black shadow-[2px_2px_0px_0px_#000000] active:translate-x-[1px] active:translate-y-[1px] active:shadow-none disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0 ${
+                          isResolved
+                            ? 'bg-white hover:bg-[#FEF3C7] text-black'
+                            : 'bg-[#6EE7B7] hover:bg-[#34D399] text-black'
+                        }`}
+                      >
+                        {isResolved ? (
+                          <>
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            <span>เปิดเป็นรอดำเนินการ</span>
+                          </>
+                        ) : (
+                          <>
+                            <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+                            <span>ทำเครื่องหมายแก้ไขแล้ว</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+};
