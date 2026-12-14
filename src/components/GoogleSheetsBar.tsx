@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { 
   FileSpreadsheet, 
   ExternalLink, 
@@ -22,9 +22,12 @@ import {
   Palette,
   Briefcase,
   Plus,
-  Trash2
+  Trash2,
+  BellRing,
+  Save
 } from 'lucide-react';
-import { User } from 'firebase/auth';
+import { User, onAuthStateChanged } from 'firebase/auth';
+import { auth } from '../firebase';
 import { CURRENT_APP_VERSION, broadcastAppUpdate } from '../utils/versionCheck';
 import { 
   SPREADSHEET_ID, 
@@ -37,9 +40,14 @@ import {
   restructureSheetDataToSingleWorkerRows,
   restructureViaAppsScript,
   appendRecordViaAppsScript,
-  syncOfficerPositionsToSheet,
-  fetchOfficerPositionsFromSheet
+  syncOfficerPositionsToSheet
 } from '../services/googleSheets';
+import {
+  saveOfficerPositionsToFirestore,
+  fetchOfficerPositionsFromFirestore,
+  MAX_OFFICER_POSITIONS,
+  MAX_OFFICER_POSITION_LENGTH,
+} from '../services/firestorePositions';
 import { DepositRecord } from '../types/deposit';
 import { 
   getRequestNumberConfig, 
@@ -57,11 +65,11 @@ import {
   getUIThemePreset,
 } from '../utils/themeConfig';
 import {
+  DEFAULT_OFFICER_POSITIONS,
   getOfficerPositions,
-  addOfficerPositions,
-  removeOfficerPosition,
-  resetOfficerPositions,
+  saveOfficerPositions,
   applyRemoteOfficerPositions,
+  OFFICER_POSITIONS_EVENT,
 } from '../utils/officerPositionConfig';
 
 interface GoogleSheetsBarProps {
@@ -134,10 +142,34 @@ export const GoogleSheetsBar: React.FC<GoogleSheetsBarProps> = ({
   const [inputEnabled, setInputEnabled] = useState(reqConfig.enabled);
   const [inputAllowAlphanumeric, setInputAllowAlphanumeric] = useState<boolean>(Boolean(reqConfig.allowAlphanumeric));
 
-  // Officer positions list state (Admin customizable & synced with Google Sheet "Positions" tab)
+  // Officer positions list state (Admin customizable & synced in real time via Firebase Firestore)
   const [officerPositions, setOfficerPositions] = useState<string[]>(() => getOfficerPositions());
   const [newPositionInput, setNewPositionInput] = useState('');
   const [isSyncingPositions, setIsSyncingPositions] = useState(false);
+  const [hasUnsavedPositionChanges, setHasUnsavedPositionChanges] = useState(false);
+  const hasUnsavedPositionChangesRef = useRef(false);
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(() => auth.currentUser);
+  const [firestoreLastSaved, setFirestoreLastSaved] = useState<string | null>(null);
+
+  useEffect(() => {
+    hasUnsavedPositionChangesRef.current = hasUnsavedPositionChanges;
+  }, [hasUnsavedPositionChanges]);
+
+  useEffect(() => {
+    const unsubAuth = onAuthStateChanged(auth, (fbUser) => {
+      setFirebaseUser(fbUser);
+    });
+    const handlePositionsEvent = () => {
+      if (!hasUnsavedPositionChangesRef.current) {
+        setOfficerPositions(getOfficerPositions());
+      }
+    };
+    window.addEventListener(OFFICER_POSITIONS_EVENT, handlePositionsEvent);
+    return () => {
+      unsubAuth();
+      window.removeEventListener(OFFICER_POSITIONS_EVENT, handlePositionsEvent);
+    };
+  }, []);
 
   useEffect(() => {
     if (showWebhookModal) {
@@ -149,12 +181,13 @@ export const GoogleSheetsBar: React.FC<GoogleSheetsBarProps> = ({
       setInputAllowAlphanumeric(Boolean(current.allowAlphanumeric));
       setOfficerPositions(getOfficerPositions());
       setNewPositionInput('');
+      setHasUnsavedPositionChanges(false);
 
-      // ดึงรายการตำแหน่งล่าสุดจาก Google Sheet เมื่อเปิดหน้าต่างจัดการ Webhook
-      fetchOfficerPositionsFromSheet(accessToken)
+      // ดึงรายการตำแหน่งล่าสุดจากฐานข้อมูลกลาง Firebase Firestore เมื่อเปิดหน้าต่าง
+      fetchOfficerPositionsFromFirestore()
         .then((remotePos) => {
-          if (remotePos && remotePos.length > 0) {
-            const changed = applyRemoteOfficerPositions(remotePos);
+          if (remotePos && remotePos.length > 0 && !hasUnsavedPositionChangesRef.current) {
+            const changed = applyRemoteOfficerPositions(remotePos, true);
             if (changed) {
               setOfficerPositions(remotePos);
             }
@@ -162,79 +195,136 @@ export const GoogleSheetsBar: React.FC<GoogleSheetsBarProps> = ({
         })
         .catch(() => {});
     }
-  }, [showWebhookModal, accessToken]);
+  }, [showWebhookModal]);
 
-  const pushPositionsToGoogleSheet = async (list: string[], successMessage: string) => {
+  const parseDraftPositionCandidates = (rawInput: string, baseList: string[]) => {
+    const existingSet = new Set(baseList);
+    const candidates = rawInput
+      .split(/[,\n]+/)
+      .map((s) => s.trim().slice(0, MAX_OFFICER_POSITION_LENGTH))
+      .filter(Boolean);
+
+    const addedItems: string[] = [];
+    const duplicateItems: string[] = [];
+    for (const candidate of candidates) {
+      if (existingSet.has(candidate)) {
+        duplicateItems.push(candidate);
+      } else {
+        existingSet.add(candidate);
+        addedItems.push(candidate);
+      }
+    }
+    const nextList = [...baseList, ...addedItems].slice(0, MAX_OFFICER_POSITIONS);
+    return { nextList, addedItems, duplicateItems };
+  };
+
+  const pushPositionsToCloud = async (list: string[], successMessage: string) => {
     setIsSyncingPositions(true);
     try {
-      const result = await syncOfficerPositionsToSheet(list, accessToken);
-      if (result.synced) {
-        onNotify(`${successMessage} และซิงค์ลง Google Sheet (แท็บ Positions) ให้ทุกเครื่องแล้ว`);
+      const savedLocal = saveOfficerPositions(list.slice(0, MAX_OFFICER_POSITIONS), true);
+      setOfficerPositions(savedLocal);
+
+      // 1. บันทึกลงฐานข้อมูลกลาง Firebase Firestore (ซิงค์เรียลไทม์ + แจ้งเตือนทุกเครื่องที่เปิดใช้งานทันที)
+      const fbResult = await saveOfficerPositionsToFirestore(savedLocal);
+
+      // 2. ซิงค์สำรองลง Google Sheet แท็บ Positions ด้วย (แบบไม่บล็อก)
+      syncOfficerPositionsToSheet(savedLocal, accessToken).catch(() => {});
+
+      if (fbResult.synced) {
+        const nowStr = new Date().toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+        setFirestoreLastSaved(nowStr);
+        setHasUnsavedPositionChanges(false);
+        onNotify(`${successMessage} และส่งแจ้งเตือนไปยังทุกเครื่องที่เปิดใช้งานเรียบร้อยแล้ว!`);
+        return true;
+      } else if (fbResult.reason === 'not_signed_in') {
+        setHasUnsavedPositionChanges(false);
+        onNotify(`${successMessage} (บันทึกในเครื่องนี้แล้ว — กรุณากด "เข้าสู่ระบบ Google แอดมิน" เพื่อซิงค์และแจ้งเตือนไปยังเครื่องอื่น)`);
+        return false;
       } else {
-        onNotify(`${successMessage} (บันทึกในเครื่องนี้แล้ว แต่ยังไม่ได้เชื่อมต่อ Google Sheet/Webhook)`);
+        onNotify(fbResult.message || `${successMessage} (ไม่สามารถบันทึกลง Firebase Firestore ได้)`);
+        return false;
       }
     } catch {
-      onNotify(`${successMessage} (บันทึกในเครื่องนี้แล้ว กรุณากดซิงค์ขึ้น Sheet อีกครั้ง)`);
+      onNotify(`${successMessage} (บันทึกในเครื่องนี้แล้ว กรุณากดบันทึกและแจ้งเตือนอีกครั้ง)`);
+      return false;
     } finally {
       setIsSyncingPositions(false);
     }
   };
 
-  const handleAddOfficerPosition = async () => {
+  const handleAddOfficerPosition = () => {
     const trimmed = newPositionInput.trim();
     if (!trimmed) {
       onNotify('กรุณากรอกชื่อตำแหน่งที่ต้องการเพิ่ม');
       return;
     }
-    const { list, addedItems, duplicateItems } = addOfficerPositions(trimmed);
-    setOfficerPositions(list);
+    if (officerPositions.length >= MAX_OFFICER_POSITIONS) {
+      onNotify(`สามารถเพิ่มได้สูงสุด ${MAX_OFFICER_POSITIONS} ตำแหน่ง`);
+      return;
+    }
+
+    const { nextList, addedItems, duplicateItems } = parseDraftPositionCandidates(trimmed, officerPositions);
     setNewPositionInput('');
 
     if (addedItems.length > 0) {
-      const baseMsg =
-        duplicateItems.length > 0
-          ? `เพิ่มตำแหน่งใหม่ ${addedItems.length} รายการ (ข้ามซ้ำ ${duplicateItems.length})`
-          : addedItems.length === 1
-          ? `เพิ่มตำแหน่ง "${addedItems[0]}" แล้ว`
+      setOfficerPositions(nextList);
+      setHasUnsavedPositionChanges(true);
+      const label =
+        addedItems.length === 1
+          ? `เพิ่มตำแหน่ง "${addedItems[0]}" ในรายการแก้ไขแล้ว`
           : `เพิ่มตำแหน่งใหม่ ${addedItems.length} รายการแล้ว`;
-      await pushPositionsToGoogleSheet(list, baseMsg);
+      const dupNote = duplicateItems.length > 0 ? ` (ข้ามซ้ำ ${duplicateItems.length})` : '';
+      onNotify(`${label}${dupNote} — กด "บันทึกตำแหน่ง & แจ้งเตือนทุกเครื่อง" เพื่อยืนยัน`);
     } else {
       onNotify(`ตำแหน่ง "${duplicateItems[0] || trimmed}" มีอยู่ในรายการแล้ว`);
     }
   };
 
-  const handleRemoveOfficerPosition = async (pos: string) => {
-    const updated = removeOfficerPosition(pos);
+  const handleRemoveOfficerPosition = (pos: string) => {
+    if (officerPositions.length <= 1) {
+      onNotify('ต้องมีรายการตำแหน่งอย่างน้อย 1 รายการในระบบ');
+      return;
+    }
+    const updated = officerPositions.filter((item) => item !== pos);
     setOfficerPositions(updated);
-    await pushPositionsToGoogleSheet(updated, `ลบตำแหน่ง "${pos}" แล้ว`);
+    setHasUnsavedPositionChanges(true);
+    onNotify(`ลบตำแหน่ง "${pos}" ออกจากรายการแก้ไขแล้ว — กด "บันทึกตำแหน่ง & แจ้งเตือนทุกเครื่อง" เพื่อยืนยัน`);
   };
 
-  const handleResetOfficerPositions = async () => {
-    const restored = resetOfficerPositions();
+  const handleResetOfficerPositions = () => {
+    const restored = [...DEFAULT_OFFICER_POSITIONS];
     setOfficerPositions(restored);
-    await pushPositionsToGoogleSheet(restored, `คืนค่ารายการตำแหน่งเริ่มต้น (${restored.length} ตำแหน่ง) แล้ว`);
+    setHasUnsavedPositionChanges(true);
+    onNotify(`เตรียมคืนค่ารายการตำแหน่งเริ่มต้น (${restored.length} ตำแหน่ง) — กด "บันทึกตำแหน่ง & แจ้งเตือนทุกเครื่อง" เพื่อยืนยัน`);
   };
 
-  const handlePullPositionsFromSheet = async () => {
+  const handlePullPositionsFromFirestore = async () => {
     setIsSyncingPositions(true);
     try {
-      const remotePos = await fetchOfficerPositionsFromSheet(accessToken);
+      const remotePos = await fetchOfficerPositionsFromFirestore();
       if (remotePos && remotePos.length > 0) {
         applyRemoteOfficerPositions(remotePos, true);
         setOfficerPositions(remotePos);
-        onNotify(`ดึงรายการตำแหน่งจาก Google Sheet สำเร็จ (${remotePos.length} ตำแหน่ง)`);
+        setHasUnsavedPositionChanges(false);
+        onNotify(`ดึงรายการตำแหน่งจาก Firebase Firestore สำเร็จ (${remotePos.length} ตำแหน่ง)`);
       } else {
-        onNotify('ยังไม่พบแท็บ "Positions" ใน Google Sheet กรุณากดปุ่ม "ซิงค์ขึ้น Sheet" เพื่อสร้างและอัปโหลดรายการตำแหน่งก่อนครับ');
+        onNotify('ยังไม่มีข้อมูลรายการตำแหน่งบน Firebase Firestore กรุณากด "บันทึกตำแหน่ง & แจ้งเตือนทุกเครื่อง" เพื่ออัปโหลดรายการเริ่มต้นขึ้นฐานข้อมูลกลางครับ');
       }
     } catch {
-      onNotify('ไม่สามารถดึงรายการตำแหน่งจาก Google Sheet ได้ โปรดลองใหม่อีกครั้ง');
+      onNotify('ไม่สามารถดึงรายการตำแหน่งจาก Firebase Firestore ได้ โปรดลองใหม่อีกครั้ง');
     } finally {
       setIsSyncingPositions(false);
     }
   };
 
-  const handlePushCurrentPositionsToSheet = async () => {
-    await pushPositionsToGoogleSheet(officerPositions, `บันทึกรายการตำแหน่งทั้งหมด ${officerPositions.length} รายการ`);
+  const handleSaveAndBroadcastPositions = async () => {
+    let finalList = [...officerPositions];
+    if (newPositionInput.trim()) {
+      const { nextList } = parseDraftPositionCandidates(newPositionInput.trim(), finalList);
+      finalList = nextList;
+      setNewPositionInput('');
+    }
+    await pushPositionsToCloud(finalList, `บันทึกรายการตำแหน่งทั้งหมด ${finalList.length} รายการ`);
   };
 
   const handleResetReqConfig = () => {
@@ -397,7 +487,7 @@ function doPost(e) {
     onNotify(`บันทึกเงื่อนไขเลขที่คำขอเรียบร้อยแล้ว (${formatRequestConfigSummary(finalConfig)})`);
   };
 
-  const handleSaveWebhook = () => {
+  const handleSaveWebhook = async () => {
     const trimmed = inputUrl.trim();
     setAppsScriptUrl(trimmed || null);
     setWebhookState(trimmed || null);
@@ -408,12 +498,33 @@ function doPost(e) {
     saveRequestNumberConfig(finalConfig);
     setReqConfig(finalConfig);
 
-    // หากแอดมินพิมพ์ชื่อตำแหน่งค้างไว้ในช่องเพิ่มตำแหน่ง ให้บันทึกเพิ่มและซิงค์ขึ้น Google Sheet อัตโนมัติด้วย
-    if (newPositionInput.trim()) {
-      const { list } = addOfficerPositions(newPositionInput.trim());
-      setOfficerPositions(list);
-      setNewPositionInput('');
-      syncOfficerPositionsToSheet(list, accessToken).catch(() => {});
+    // หากแอดมินมีการปรับแก้รายการตำแหน่ง หรือพิมพ์ชื่อตำแหน่งค้างไว้ -> บันทึกขึ้น Firebase Firestore และแจ้งเตือนทุกเครื่องทันที
+    const shouldSavePositions = hasUnsavedPositionChanges || Boolean(newPositionInput.trim());
+    if (shouldSavePositions) {
+      let finalList = [...officerPositions];
+      if (newPositionInput.trim()) {
+        const { nextList } = parseDraftPositionCandidates(newPositionInput.trim(), finalList);
+        finalList = nextList;
+        setNewPositionInput('');
+      }
+      const savedLocal = saveOfficerPositions(finalList.slice(0, MAX_OFFICER_POSITIONS), true);
+      setOfficerPositions(savedLocal);
+      setHasUnsavedPositionChanges(false);
+
+      const fbResult = await saveOfficerPositionsToFirestore(savedLocal);
+      syncOfficerPositionsToSheet(savedLocal, accessToken).catch(() => {});
+
+      setShowWebhookModal(false);
+      if (fbResult.synced) {
+        const nowStr = new Date().toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+        setFirestoreLastSaved(nowStr);
+        onNotify(`บันทึกการตั้งค่าและรายการตำแหน่ง (${savedLocal.length} ตำแหน่ง) พร้อมแจ้งเตือนทุกเครื่องที่เปิดใช้งานเรียบร้อยแล้ว!`);
+      } else if (fbResult.reason === 'not_signed_in') {
+        onNotify(`บันทึกการตั้งค่าแล้ว (กรุณาเข้าสู่ระบบ Google แอดมินในหน้าจัดการ Webhook เพื่อซิงค์และแจ้งเตือนตำแหน่งไปยังเครื่องอื่น)`);
+      } else {
+        onNotify(fbResult.message || 'บันทึกการตั้งค่าแล้ว แต่ไม่สามารถบันทึกรายการตำแหน่งขึ้น Firebase Firestore ได้');
+      }
+      return;
     }
 
     setShowWebhookModal(false);
@@ -1086,33 +1197,58 @@ function doPost(e) {
                 </div>
               </div>
 
-              {/* จัดการรายการตำแหน่งเจ้าหน้าที่ (Officer Position List) สำหรับแอดมิน - ซิงค์กับแท็บ Positions บน Google Sheet */}
+              {/* จัดการรายการตำแหน่งเจ้าหน้าที่ (Officer Position List) สำหรับแอดมิน - ซิงค์เรียลไทม์ผ่าน Firebase Firestore */}
               <div className="bg-[#DBEAFE] border-3 border-black rounded-xl p-4 space-y-3 shadow-[5px_5px_0px_0px_#000000]">
                 <div className="flex items-center justify-between flex-wrap gap-2 pb-2 border-b-2 border-black">
                   <div className="text-xs sm:text-sm font-black text-black flex items-center gap-2">
                     <span className="w-7 h-7 rounded-lg bg-[#60A5FA] border-2 border-black flex items-center justify-center shadow-[2px_2px_0px_0px_#000000]">
                       <Briefcase className="w-4 h-4 text-black shrink-0 stroke-[2.5]" />
                     </span>
-                    <span>จัดการรายการตำแหน่งเจ้าหน้าที่ (ซิงค์ทุกเครื่องผ่าน Google Sheet)</span>
+                    <span>จัดการรายการตำแหน่งเจ้าหน้าที่ (ซิงค์เรียลไทม์ผ่าน Firebase Firestore)</span>
                   </div>
                   <div className="flex items-center gap-1.5 flex-wrap">
-                    <span className="text-[10px] font-black text-black bg-[#6EE7B7] px-2 py-0.5 rounded border-2 border-black shadow-[2px_2px_0px_0px_#000000]">
-                      {isSyncingPositions ? 'กำลังซิงค์กับ Sheet...' : 'แท็บ: Positions'}
+                    <span className={`text-[10px] font-black text-black px-2 py-0.5 rounded border-2 border-black shadow-[2px_2px_0px_0px_#000000] ${
+                      firebaseUser ? 'bg-[#6EE7B7]' : 'bg-[#FDE68A]'
+                    }`}>
+                      {isSyncingPositions
+                        ? 'กำลังซิงค์กับ Firestore...'
+                        : firebaseUser
+                        ? 'Firebase Firestore พร้อมซิงค์'
+                        : 'รอเข้าสู่ระบบ Google แอดมิน'}
                     </span>
                     <span className="text-[10px] font-black text-black bg-[#FFE500] px-2.5 py-0.5 rounded border-2 border-black shadow-[2px_2px_0px_0px_#000000]">
-                      ทั้งหมด {officerPositions.length} ตำแหน่ง
+                      ทั้งหมด {officerPositions.length}/{MAX_OFFICER_POSITIONS} ตำแหน่ง
                     </span>
                   </div>
                 </div>
 
-                <div className="text-[11px] text-black font-bold leading-relaxed bg-white p-2.5 rounded-lg border-2 border-black space-y-1">
-                  <div>
-                    เมื่อแอดมินเพิ่มหรือลบตัวเลือกในช่อง <strong>"ตำแหน่ง"</strong> ระบบจะบันทึกลงแท็บ <code className="bg-[#FFE500] px-1 border border-black font-black">Positions</code> บน Google Sheet อัตโนมัติ เพื่อให้เครื่องของเจ้าหน้าที่ทุกคนอัปเดตตัวเลือกตรงกัน (เพิ่มพร้อมกันหลายตำแหน่งได้โดยคั่นด้วย <code>,</code>)
+                {/* แถบสถานะการเชื่อมต่อบัญชีแอดมิน Firebase Auth */}
+                {!firebaseUser ? (
+                  <div className="bg-[#FEF3C7] border-2 border-black rounded-lg p-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shadow-[2px_2px_0px_0px_#000000]">
+                    <div className="text-[11px] font-bold text-black leading-snug">
+                      <strong className="font-black">ยืนยันตัวตนแอดมินเพื่อซิงค์ทุกเครื่อง:</strong> กดเข้าสู่ระบบด้วยบัญชี Google แอดมิน เพื่อให้การเพิ่ม/ลบตำแหน่งถูกบันทึกขึ้น <strong>Firebase Firestore</strong> และอัปเดตไปยังทุกเครื่องทันทีโดยไม่ต้องแก้โค้ด Apps Script
+                    </div>
+                    <button
+                      type="button"
+                      onClick={onLogin}
+                      className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#FFE500] hover:bg-[#FDE047] border-2 border-black text-black text-xs font-black shadow-[2px_2px_0px_0px_#000000] active:translate-x-[1px] active:translate-y-[1px] active:shadow-none transition cursor-pointer shrink-0"
+                    >
+                      <UserCheck className="w-3.5 h-3.5 stroke-[2.5]" />
+                      <span>เข้าสู่ระบบ Google แอดมิน</span>
+                    </button>
                   </div>
-                  <div className="text-[10.5px] text-slate-800">
-                    * หากใช้งานผ่าน Webhook (ไม่ได้ล็อกอิน Google) กรุณาคัดลอกโค้ด Apps Script ด้านบนแล้วกด <strong>Deploy &gt; Manage deployments &gt; Edit &gt; New version</strong> 1 ครั้ง เพื่อให้ Webhook รองรับแท็บ <code>Positions</code>
+                ) : (
+                  <div className="text-[11px] text-black font-bold leading-relaxed bg-white p-2.5 rounded-lg border-2 border-black flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      เชื่อมต่อบัญชีแอดมิน <strong className="bg-[#6EE7B7] px-1.5 py-0.5 rounded border border-black font-mono">{firebaseUser.email}</strong> แล้ว — เพิ่มหรือลบตำแหน่งได้หลายรายการ แล้วกด <strong>"บันทึกตำแหน่ง &amp; แจ้งเตือนทุกเครื่อง"</strong> เพื่อซิงค์และส่งแจ้งเตือนไปยังทุกเครื่องที่เปิดใช้งานพร้อมกันทันที (เพิ่มหลายตำแหน่งคั่นด้วย <code>,</code>)
+                    </div>
+                    {firestoreLastSaved && (
+                      <span className="text-[10px] font-mono font-black bg-[#F3F4F6] px-2 py-0.5 rounded border border-black shrink-0">
+                        ซิงค์ล่าสุด {firestoreLastSaved} น.
+                      </span>
+                    )}
                   </div>
-                </div>
+                )}
 
                 {/* ช่องเพิ่มตำแหน่งใหม่ */}
                 <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
@@ -1126,6 +1262,7 @@ function doPost(e) {
                         handleAddOfficerPosition();
                       }
                     }}
+                    maxLength={MAX_OFFICER_POSITION_LENGTH * 3}
                     placeholder="พิมพ์ชื่อตำแหน่งที่ต้องการเพิ่ม เช่น นักวิชาการแรงงานเชี่ยวชาญ, นิติกรปฏิบัติการ"
                     className="flex-1 px-3 py-2 bg-white border-2 border-black rounded-lg text-xs font-bold text-black focus:outline-hidden focus:bg-[#FFFBEB] shadow-[2px_2px_0px_0px_#000000]"
                   />
@@ -1143,29 +1280,24 @@ function doPost(e) {
                 {/* รายการตำแหน่งที่มีอยู่ในปัจจุบัน */}
                 <div className="bg-white border-2 border-black rounded-lg p-2.5 shadow-[2px_2px_0px_0px_#000000]">
                   <div className="flex items-center justify-between flex-wrap gap-2 mb-2 pb-1.5 border-b border-black/20">
-                    <span className="text-[11px] font-black text-black">
-                      รายการตำแหน่งที่แสดงในแบบฟอร์มปัจจุบัน:
+                    <span className="text-[11px] font-black text-black flex items-center gap-1.5 flex-wrap">
+                      <span>รายการตำแหน่งที่แสดงในแบบฟอร์มปัจจุบัน (ทุกเครื่อง):</span>
+                      {hasUnsavedPositionChanges && (
+                        <span className="text-[10px] font-black bg-[#FEF08A] text-black px-2 py-0.5 rounded border border-black animate-pulse">
+                          มีการแก้ไขรอการบันทึก
+                        </span>
+                      )}
                     </span>
                     <div className="flex items-center gap-2 flex-wrap">
                       <button
                         type="button"
-                        onClick={handlePullPositionsFromSheet}
+                        onClick={handlePullPositionsFromFirestore}
                         disabled={isSyncingPositions}
                         className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#BFDBFE] hover:bg-[#93C5FD] border border-black text-[10px] font-black text-black transition cursor-pointer disabled:opacity-50"
-                        title="ดึงรายการตำแหน่งล่าสุดจากแท็บ Positions บน Google Sheet"
+                        title="ดึงรายการตำแหน่งล่าสุดจาก Firebase Firestore"
                       >
                         <Download className="w-3 h-3" />
-                        <span>ดึงจาก Sheet</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handlePushCurrentPositionsToSheet}
-                        disabled={isSyncingPositions}
-                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#FFE500] hover:bg-[#FDE047] border border-black text-[10px] font-black text-black transition cursor-pointer disabled:opacity-50"
-                        title="อัปโหลดรายการตำแหน่งปัจจุบันทั้งหมดขึ้นแท็บ Positions บน Google Sheet ทันที"
-                      >
-                        <RefreshCw className={`w-3 h-3 ${isSyncingPositions ? 'animate-spin' : ''}`} />
-                        <span>ซิงค์ขึ้น Sheet</span>
+                        <span>ดึงจาก Firestore</span>
                       </button>
                       <button
                         type="button"
@@ -1207,6 +1339,34 @@ function doPost(e) {
                       ))}
                     </div>
                   )}
+
+                  {/* แถบกดบันทึกตำแหน่งและแจ้งเตือนทุกเครื่อง */}
+                  <div className={`mt-2.5 pt-2.5 border-t-2 border-black flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 rounded-lg p-2 ${
+                    hasUnsavedPositionChanges ? 'bg-[#FEF3C7]' : 'bg-[#F8FAFC]'
+                  }`}>
+                    <div className="flex items-start gap-2 text-[11px] font-bold text-black leading-snug">
+                      <BellRing className="w-4 h-4 shrink-0 mt-0.5 text-black stroke-[2.5]" />
+                      <span>
+                        {hasUnsavedPositionChanges
+                          ? 'มีการปรับแก้รายการตำแหน่งแล้ว กดปุ่มบันทึกเพื่ออัปเดตฐานข้อมูลกลางและแจ้งเตือนไปยังทุกเครื่องที่เปิดใช้งานทันที'
+                          : 'เมื่อกดบันทึก ระบบจะอัปเดตรายการตำแหน่งและเด้งแจ้งเตือนไปยังทุกเครื่องที่เปิดใช้งานอยู่ทันที'}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleSaveAndBroadcastPositions}
+                      disabled={isSyncingPositions}
+                      className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#FFE500] hover:bg-[#FDE047] border-2 border-black text-black text-xs font-black shadow-[3px_3px_0px_0px_#000000] hover:-translate-x-0.5 hover:-translate-y-0.5 active:translate-x-[1px] active:translate-y-[1px] active:shadow-none transition cursor-pointer shrink-0 disabled:opacity-50"
+                      title="บันทึกรายการตำแหน่งทั้งหมดขึ้น Firebase Firestore และแจ้งเตือนทุกเครื่องที่เปิดใช้งานอยู่ทันที"
+                    >
+                      {isSyncingPositions ? (
+                        <RefreshCw className="w-3.5 h-3.5 animate-spin stroke-[2.5]" />
+                      ) : (
+                        <Save className="w-3.5 h-3.5 stroke-[2.5]" />
+                      )}
+                      <span>{isSyncingPositions ? 'กำลังบันทึกและแจ้งเตือน...' : 'บันทึกตำแหน่ง & แจ้งเตือนทุกเครื่อง'}</span>
+                    </button>
+                  </div>
                 </div>
               </div>
 

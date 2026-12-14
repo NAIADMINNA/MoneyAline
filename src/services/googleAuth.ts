@@ -1,17 +1,13 @@
-import { initializeApp, getApps } from 'firebase/app';
 import { 
-  getAuth, 
   signInWithPopup, 
   GoogleAuthProvider, 
   onAuthStateChanged, 
   User,
   signOut
 } from 'firebase/auth';
-import firebaseConfig from '../../firebase-applet-config.json';
+import { auth } from '../firebase';
 
-// Initialize Firebase App if not already initialized
-const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApps()[0];
-export const auth = getAuth(app);
+export { auth };
 
 // Storage keys for persistent locking of Google connection
 const STORAGE_KEY_TOKEN = 'foreign_worker_sheets_token';

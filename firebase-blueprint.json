@@ -1,0 +1,63 @@
+{
+  "entities": {
+    "OfficerPositionsConfig": {
+      "title": "Officer Positions Configuration",
+      "description": "Shared real-time list of officer job positions selectable in the deposit form across all devices.",
+      "type": "object",
+      "properties": {
+        "positions": {
+          "type": "array",
+          "description": "Ordered, deduplicated list of officer position titles (1 to 100 items, each 1 to 150 characters)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest update."
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the verified admin who last updated the position list."
+        }
+      },
+      "required": ["positions", "updatedAt", "updatedBy"]
+    },
+    "AdminUser": {
+      "title": "Admin User Record",
+      "description": "Authorized administrator registry document keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "role": {
+          "type": "string",
+          "enum": ["admin"],
+          "description": "Administrator role identifier."
+        },
+        "addedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the admin who granted admin privileges."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when admin access was granted."
+        }
+      },
+      "required": ["role", "addedBy", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/app_config/{configId}": {
+      "schema": { "$ref": "#/entities/OfficerPositionsConfig" },
+      "description": "Singleton shared configuration document at /app_config/officer_positions for real-time officer position dropdown sync."
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Registry of additional admin UIDs authorized to manage shared app configuration."
+    }
+  }
+}

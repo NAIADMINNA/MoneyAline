@@ -36,12 +36,15 @@ import {
   getAppsScriptUrl, 
   appendRecordViaAppsScript,
   batchAppendViaAppsScript,
-  fetchRecordsFromSheet,
-  fetchOfficerPositionsFromSheet
+  fetchRecordsFromSheet
 } from './services/googleSheets';
-import { applyRemoteOfficerPositions } from './utils/officerPositionConfig';
+import {
+  subscribeOfficerPositionsFromFirestore,
+  OfficerPositionsRemoteUpdate,
+} from './services/firestorePositions';
 import { User } from 'firebase/auth';
 import { VersionUpdateBanner } from './components/VersionUpdateBanner';
+import { PositionUpdateBanner } from './components/PositionUpdateBanner';
 import { useVersionAutoUpdate } from './utils/versionCheck';
 import {
   recordPageVisit,
@@ -155,6 +158,7 @@ export default function App() {
 
   const [selectedReceipt, setSelectedReceipt] = useState<DepositRecord | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [positionUpdateAlert, setPositionUpdateAlert] = useState<OfficerPositionsRemoteUpdate | null>(null);
 
   // Google Auth & Sheets Access Token (Persistently locked)
   const [user, setUser] = useState<User | null>(() => getSavedUser());
@@ -267,6 +271,22 @@ export default function App() {
     );
     return () => {
       if (unsubscribe) unsubscribe();
+    };
+  }, []);
+
+  // Real-time Firebase Firestore sync for shared Officer Positions list across all devices
+  useEffect(() => {
+    const unsubscribePositions = subscribeOfficerPositionsFromFirestore(
+      undefined,
+      undefined,
+      (remoteUpdate) => {
+        if (!remoteUpdate.isLocalWriter) {
+          setPositionUpdateAlert(remoteUpdate);
+        }
+      }
+    );
+    return () => {
+      unsubscribePositions();
     };
   }, []);
 
@@ -476,13 +496,7 @@ export default function App() {
     const performSync = async (isBackground = false) => {
       if (isBackground && isMounted) setIsAutoSyncing(true);
       try {
-        const [pulled, remotePositions] = await Promise.all([
-          fetchRecordsFromSheet(accessToken),
-          fetchOfficerPositionsFromSheet(accessToken).catch(() => null),
-        ]);
-        if (isMounted && remotePositions && remotePositions.length > 0) {
-          applyRemoteOfficerPositions(remotePositions);
-        }
+        const pulled = await fetchRecordsFromSheet(accessToken);
         if (isMounted && Array.isArray(pulled)) {
           if (pulled.length > 0) {
             setRecords(pulled);
@@ -541,15 +555,6 @@ export default function App() {
         }
       }
 
-      // ดึงรายการตำแหน่งเจ้าหน้าที่ล่าสุดจากแท็บ Positions บน Google Sheet ด้วย
-      fetchOfficerPositionsFromSheet(accessToken)
-        .then((remotePos) => {
-          if (remotePos && remotePos.length > 0) {
-            applyRemoteOfficerPositions(remotePos, true);
-          }
-        })
-        .catch(() => {});
-
       setRecords(pulled);
       if (pulled.length > 0) {
         showToast(`ดึงข้อมูลจาก Google Sheet สำเร็จ: ปรับปรุงตรงกับฐานข้อมูล (${pulled.length} รายการ) เรียบร้อยแล้ว`);
@@ -580,13 +585,6 @@ export default function App() {
           })
           .catch(() => {});
       }
-      fetchOfficerPositionsFromSheet(accessToken)
-        .then((remotePos) => {
-          if (remotePos && remotePos.length > 0) {
-            applyRemoteOfficerPositions(remotePos);
-          }
-        })
-        .catch(() => {});
     };
 
     window.addEventListener('focus', handleWindowFocus);
@@ -864,6 +862,12 @@ export default function App() {
         newVersionInfo={newVersionInfo}
         onUpdate={applyUpdate}
         onDismiss={dismissUpdate}
+      />
+
+      {/* Real-time Officer Position Update Notification Banner (for all open devices) */}
+      <PositionUpdateBanner
+        update={positionUpdateAlert}
+        onDismiss={() => setPositionUpdateAlert(null)}
       />
 
       {/* Offline Indicator */}
