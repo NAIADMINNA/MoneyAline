@@ -234,6 +234,8 @@ export const RobotHelpWidget: React.FC<RobotHelpWidgetProps> = ({ onNotify, acce
       if (e.key === 'Escape') {
         setIsOpen(false);
         setIsActive(false);
+        setIsOfficePickerOpen(false);
+        setSubmittedReceipt(null);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
@@ -345,9 +347,12 @@ export const RobotHelpWidget: React.FC<RobotHelpWidgetProps> = ({ onNotify, acce
       return;
     }
     setIsActive(true);
+    setSubmittedReceipt(null);
     // หากมีเรื่องที่แอดมินเพิ่งแก้ไขเสร็จ ให้เปิดตรงไปที่แท็บติดตามสถานะทันที
     if (ticketCounts.unreadResolved > 0) {
       setActiveTab('status');
+    } else {
+      setActiveTab('form');
     }
     setIsOpen(true);
     setFormError(null);
@@ -357,11 +362,14 @@ export const RobotHelpWidget: React.FC<RobotHelpWidgetProps> = ({ onNotify, acce
     setIsOpen(false);
     setIsActive(false);
     setIsOfficePickerOpen(false);
+    setSubmittedReceipt(null);
   };
 
   const handleResetForNewReport = () => {
     setWorkerIdDigits('');
     setDetails('');
+    setReporterName('');
+    setReporterPhone('');
     setFormError(null);
     setSubmittedReceipt(null);
     setActiveTab('form');
@@ -521,7 +529,9 @@ export const RobotHelpWidget: React.FC<RobotHelpWidgetProps> = ({ onNotify, acce
       };
       setTrackedTickets((prev) => [localTracked, ...prev.filter((t) => t.requestId !== sanitized.requestId)]);
 
-      // ล้างช่องชื่อและเบอร์โทรผู้แจ้งทันทีหลังส่งสำเร็จ เพื่อไม่ให้ค้างหน้าจอบนเครื่องที่ใช้ร่วมกัน
+      // ล้างช่องกรอกเดิมทั้งหมดทันทีหลังส่งสำเร็จ เพื่อให้พร้อมสำหรับแจ้งเรื่องใหม่ได้ทันที
+      setWorkerIdDigits('');
+      setDetails('');
       setReporterName('');
       setReporterPhone('');
 
@@ -708,7 +718,7 @@ export const RobotHelpWidget: React.FC<RobotHelpWidgetProps> = ({ onNotify, acce
             <div className="bg-[#FFFDF7] border-b-2 border-black px-4 py-2 flex items-center gap-2 shrink-0">
               <button
                 type="button"
-                onClick={() => setActiveTab('form')}
+                onClick={handleResetForNewReport}
                 className={`flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border-2 text-xs font-black transition cursor-pointer whitespace-nowrap ${
                   activeTab === 'form'
                     ? 'bg-[#FFE500] text-black border-black shadow-[2px_2px_0px_0px_#000000]'
@@ -716,12 +726,15 @@ export const RobotHelpWidget: React.FC<RobotHelpWidgetProps> = ({ onNotify, acce
                 }`}
               >
                 <MessageSquareWarning className="w-3.5 h-3.5" />
-                <span>ส่งเรื่องแจ้งแก้ไข</span>
+                <span>{submittedReceipt ? 'แจ้งปัญหาใหม่' : 'ส่งเรื่องแจ้งแก้ไข'}</span>
               </button>
 
               <button
                 type="button"
-                onClick={() => setActiveTab('status')}
+                onClick={() => {
+                  setSubmittedReceipt(null);
+                  setActiveTab('status');
+                }}
                 className={`flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border-2 text-xs font-black transition cursor-pointer whitespace-nowrap tabular-nums ${
                   activeTab === 'status'
                     ? 'bg-[#6EE7B7] text-black border-black shadow-[2px_2px_0px_0px_#000000]'
@@ -1007,6 +1020,38 @@ export const RobotHelpWidget: React.FC<RobotHelpWidgetProps> = ({ onNotify, acce
                     </div>
                   </div>
 
+                  {/* Primary Action Bar — แจ้งปัญหาใหม่ได้ทันทีโดยไม่ต้องเลื่อนหา */}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={handleResetForNewReport}
+                      className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl border-2 border-black bg-[#FFE500] hover:bg-[#FDE047] text-black text-xs font-black shadow-[3px_3px_0px_0px_#000000] active:translate-x-[1px] active:translate-y-[1px] active:shadow-none cursor-pointer whitespace-nowrap"
+                    >
+                      <MessageSquareWarning className="w-4 h-4 stroke-[2.5]" />
+                      <span>แจ้งปัญหาใหม่ / แจ้งเรื่องเพิ่มเติม</span>
+                    </button>
+
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSubmittedReceipt(null);
+                          setActiveTab('status');
+                        }}
+                        className="px-3.5 py-2.5 rounded-xl border-2 border-black bg-[#6EE7B7] hover:bg-[#34D399] text-black text-xs font-black shadow-[2px_2px_0px_0px_#000000] cursor-pointer whitespace-nowrap"
+                      >
+                        ดูติดตามสถานะ
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleCloseModal}
+                        className="px-3.5 py-2.5 rounded-xl border-2 border-black bg-white hover:bg-slate-100 text-black text-xs font-black shadow-[2px_2px_0px_0px_#000000] cursor-pointer whitespace-nowrap"
+                      >
+                        ปิด
+                      </button>
+                    </div>
+                  </div>
+
                   {/* Summary of submitted info (ไม่แสดงชื่อและเบอร์โทรผู้แจ้งเพื่อความเป็นส่วนตัว) */}
                   <div className="border-2 border-black rounded-xl p-3.5 bg-[#FFFDF7] text-xs space-y-1.5">
                     <div className="flex justify-between gap-2">
@@ -1025,33 +1070,6 @@ export const RobotHelpWidget: React.FC<RobotHelpWidgetProps> = ({ onNotify, acce
                         {submittedReceipt.details}
                       </p>
                     </div>
-                  </div>
-
-                  <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSubmittedReceipt(null);
-                        setActiveTab('status');
-                      }}
-                      className="px-3.5 py-2 rounded-lg border-2 border-black bg-[#6EE7B7] hover:bg-[#34D399] text-black text-xs font-black shadow-[2px_2px_0px_0px_#000000] cursor-pointer whitespace-nowrap"
-                    >
-                      ดูหน้าติดตามสถานะ
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleResetForNewReport}
-                      className="px-3.5 py-2 rounded-lg border-2 border-black bg-[#FFE500] hover:bg-[#FDE047] text-black text-xs font-black shadow-[2px_2px_0px_0px_#000000] cursor-pointer whitespace-nowrap"
-                    >
-                      แจ้งเรื่องเพิ่มเติม
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleCloseModal}
-                      className="px-4 py-2 rounded-lg border-2 border-black bg-white hover:bg-slate-100 text-black text-xs font-black shadow-[2px_2px_0px_0px_#000000] cursor-pointer whitespace-nowrap"
-                    >
-                      ปิดหน้าต่าง
-                    </button>
                   </div>
                 </div>
               ) : (

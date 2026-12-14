@@ -9,7 +9,6 @@ import {
   MapPin,
   CreditCard,
   AlertCircle,
-  RotateCcw,
   Check,
   ShieldCheck,
   X,
@@ -208,12 +207,12 @@ export const AdminCorrectionInbox: React.FC<AdminCorrectionInboxProps> = ({
     }
   };
 
-  const handleToggleStatus = async (item: CorrectionRequestRecord) => {
-    const nextStatus = item.status === 'resolved' ? 'pending' : 'resolved';
+  const handleSetStatus = async (item: CorrectionRequestRecord, nextStatus: 'pending' | 'resolved') => {
     const noteToSave =
       noteDrafts[item.requestId] !== undefined ? noteDrafts[item.requestId] : item.adminNote;
 
     setBusyId(item.requestId);
+    setErrorMsg(null);
     try {
       await updateCorrectionRequestStatus(item.requestId, nextStatus, noteToSave);
 
@@ -241,14 +240,14 @@ export const AdminCorrectionInbox: React.FC<AdminCorrectionInboxProps> = ({
       if (nextStatus === 'resolved') {
         onNotify(
           sheetRes.sheetUpdated
-            ? `แก้ไขเรื่อง ${item.requestId} แล้ว (แจ้งเตือนผู้แจ้ง + อัปเดต Google Sheet เรียบร้อย)`
-            : `แก้ไขเรื่อง ${item.requestId} แล้ว (ส่งแจ้งเตือนถึงผู้แจ้งแบบ Real-time เรียบร้อย)`
+            ? `เปลี่ยนสถานะเรื่อง ${item.requestId} เป็น "แก้ไขแล้ว" (แจ้งเตือนผู้แจ้ง + อัปเดต Google Sheet เรียบร้อย)`
+            : `เปลี่ยนสถานะเรื่อง ${item.requestId} เป็น "แก้ไขแล้ว" (ส่งแจ้งเตือนถึงผู้แจ้งแบบ Real-time เรียบร้อย)`
         );
       } else {
         onNotify(
           sheetRes.sheetUpdated
-            ? `เปลี่ยนเรื่อง ${item.requestId} เป็น "รอดำเนินการ" แล้ว (อัปเดต Google Sheet แล้ว)`
-            : `เปลี่ยนสถานะเรื่อง ${item.requestId} กลับเป็น "รอดำเนินการ" แล้ว`
+            ? `เปลี่ยนสถานะเรื่อง ${item.requestId} เป็น "รอดำเนินการ" แล้ว (อัปเดต Google Sheet แล้ว)`
+            : `เปลี่ยนสถานะเรื่อง ${item.requestId} เป็น "รอดำเนินการ" แล้ว`
         );
       }
     } catch (err: any) {
@@ -497,7 +496,7 @@ export const AdminCorrectionInbox: React.FC<AdminCorrectionInboxProps> = ({
                       {item.details}
                     </div>
 
-                    {/* Admin Note + Action Button */}
+                    {/* Admin Note + Explicit Status Selector (รอดำเนินการ / แก้ไขแล้ว) */}
                     <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pt-0.5">
                       <input
                         type="text"
@@ -509,28 +508,34 @@ export const AdminCorrectionInbox: React.FC<AdminCorrectionInboxProps> = ({
                         placeholder="หมายเหตุแอดมิน (เช่น แก้ไขในชีตแถวที่ 42 แล้ว)..."
                         className="flex-1 px-2.5 py-1.5 text-[11px] font-bold text-black bg-white border border-black rounded-lg focus:outline-hidden"
                       />
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => handleToggleStatus(item)}
-                        className={`inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border-2 border-black text-[11px] font-black shadow-[2px_2px_0px_0px_#000000] active:translate-x-[1px] active:translate-y-[1px] active:shadow-none disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0 ${
-                          isResolved
-                            ? 'bg-white hover:bg-[#FEF3C7] text-black'
-                            : 'bg-[#6EE7B7] hover:bg-[#34D399] text-black'
-                        }`}
-                      >
-                        {isResolved ? (
-                          <>
-                            <RotateCcw className="w-3.5 h-3.5" />
-                            <span>เปิดเป็นรอดำเนินการ</span>
-                          </>
-                        ) : (
-                          <>
-                            <Check className="w-3.5 h-3.5 stroke-[2.5]" />
-                            <span>ทำเครื่องหมายแก้ไขแล้ว</span>
-                          </>
-                        )}
-                      </button>
+                      <div className="inline-flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleSetStatus(item, 'pending')}
+                          className={`inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg border-2 border-black text-[11px] font-black transition disabled:opacity-50 cursor-pointer whitespace-nowrap ${
+                            !isResolved
+                              ? 'bg-[#FDE68A] text-black shadow-[2px_2px_0px_0px_#000000]'
+                              : 'bg-white hover:bg-[#FEF3C7] text-slate-700'
+                          }`}
+                        >
+                          <Clock className="w-3.5 h-3.5" />
+                          <span>รอดำเนินการ</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleSetStatus(item, 'resolved')}
+                          className={`inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-lg border-2 border-black text-[11px] font-black transition disabled:opacity-50 cursor-pointer whitespace-nowrap ${
+                            isResolved
+                              ? 'bg-[#6EE7B7] text-black shadow-[2px_2px_0px_0px_#000000]'
+                              : 'bg-white hover:bg-[#6EE7B7] text-black shadow-[2px_2px_0px_0px_#000000]'
+                          }`}
+                        >
+                          <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+                          <span>แก้ไขแล้ว</span>
+                        </button>
+                      </div>
                     </div>
                   </div>
                 );
