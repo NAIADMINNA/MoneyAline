@@ -24,10 +24,14 @@ import {
   Plus,
   Trash2,
   BellRing,
-  Save
+  Save,
+  Monitor,
+  Clock,
+  Search
 } from 'lucide-react';
 import { User, onAuthStateChanged } from 'firebase/auth';
 import { auth } from '../firebase';
+import { firebaseAdminSignIn } from '../services/googleAuth';
 import { CURRENT_APP_VERSION, broadcastAppUpdate } from '../utils/versionCheck';
 import { 
   SPREADSHEET_ID, 
@@ -45,9 +49,16 @@ import {
 import {
   saveOfficerPositionsToFirestore,
   fetchOfficerPositionsFromFirestore,
+  fetchOfficerPositionsWithMetaFromFirestore,
   MAX_OFFICER_POSITIONS,
   MAX_OFFICER_POSITION_LENGTH,
 } from '../services/firestorePositions';
+import {
+  ActiveClientRecord,
+  getLocalClientId,
+  ONLINE_WINDOW_MS,
+  subscribeActiveClientsForAdmin,
+} from '../services/firestorePresence';
 import { DepositRecord } from '../types/deposit';
 import { 
   getRequestNumberConfig, 
@@ -69,6 +80,7 @@ import {
   getOfficerPositions,
   saveOfficerPositions,
   applyRemoteOfficerPositions,
+  sortOfficerPositionsAlphabetically,
   OFFICER_POSITIONS_EVENT,
 } from '../utils/officerPositionConfig';
 
@@ -145,11 +157,19 @@ export const GoogleSheetsBar: React.FC<GoogleSheetsBarProps> = ({
   // Officer positions list state (Admin customizable & synced in real time via Firebase Firestore)
   const [officerPositions, setOfficerPositions] = useState<string[]>(() => getOfficerPositions());
   const [newPositionInput, setNewPositionInput] = useState('');
+  const [positionFilterQuery, setPositionFilterQuery] = useState('');
   const [isSyncingPositions, setIsSyncingPositions] = useState(false);
+  const [isSigningInAdmin, setIsSigningInAdmin] = useState(false);
+  const [positionSyncError, setPositionSyncError] = useState<string | null>(null);
   const [hasUnsavedPositionChanges, setHasUnsavedPositionChanges] = useState(false);
   const hasUnsavedPositionChangesRef = useRef(false);
   const [firebaseUser, setFirebaseUser] = useState<User | null>(() => auth.currentUser);
   const [firestoreLastSaved, setFirestoreLastSaved] = useState<string | null>(null);
+  const [latestCloudPositionsAtMs, setLatestCloudPositionsAtMs] = useState<number>(0);
+  const [activeClients, setActiveClients] = useState<ActiveClientRecord[]>([]);
+  const [presenceError, setPresenceError] = useState<string | null>(null);
+  const [nowTick, setNowTick] = useState<number>(() => Date.now());
+  const localClientId = getLocalClientId();
 
   useEffect(() => {
     hasUnsavedPositionChangesRef.current = hasUnsavedPositionChanges;
@@ -158,6 +178,9 @@ export const GoogleSheetsBar: React.FC<GoogleSheetsBarProps> = ({
   useEffect(() => {
     const unsubAuth = onAuthStateChanged(auth, (fbUser) => {
       setFirebaseUser(fbUser);
+      if (fbUser) {
+        setPositionSyncError(null);
+      }
     });
     const handlePositionsEvent = () => {
       if (!hasUnsavedPositionChangesRef.current) {
@@ -181,21 +204,88 @@ export const GoogleSheetsBar: React.FC<GoogleSheetsBarProps> = ({
       setInputAllowAlphanumeric(Boolean(current.allowAlphanumeric));
       setOfficerPositions(getOfficerPositions());
       setNewPositionInput('');
+      setPositionFilterQuery('');
       setHasUnsavedPositionChanges(false);
+      setPositionSyncError(null);
+      setNowTick(Date.now());
 
-      // ดึงรายการตำแหน่งล่าสุดจากฐานข้อมูลกลาง Firebase Firestore เมื่อเปิดหน้าต่าง
-      fetchOfficerPositionsFromFirestore()
-        .then((remotePos) => {
-          if (remotePos && remotePos.length > 0 && !hasUnsavedPositionChangesRef.current) {
-            const changed = applyRemoteOfficerPositions(remotePos, true);
-            if (changed) {
-              setOfficerPositions(remotePos);
+      // ดึงรายการตำแหน่งล่าสุด + เวลาอัปเดตล่าสุดจากฐานข้อมูลกลาง Firebase Firestore เมื่อเปิดหน้าต่าง
+      fetchOfficerPositionsWithMetaFromFirestore()
+        .then((remoteMeta) => {
+          if (remoteMeta) {
+            if (remoteMeta.updatedAtMillis) {
+              setLatestCloudPositionsAtMs(remoteMeta.updatedAtMillis);
+              setFirestoreLastSaved(
+                new Date(remoteMeta.updatedAtMillis).toLocaleTimeString('th-TH', {
+                  hour: '2-digit',
+                  minute: '2-digit',
+                  second: '2-digit',
+                })
+              );
+            }
+            if (remoteMeta.positions.length > 0 && !hasUnsavedPositionChangesRef.current) {
+              const changed = applyRemoteOfficerPositions(remoteMeta.positions, true);
+              if (changed) {
+                setOfficerPositions(remoteMeta.positions);
+              }
             }
           }
         })
         .catch(() => {});
     }
   }, [showWebhookModal]);
+
+  // Admin-only live subscription to online clients & their latest position sync acknowledgements
+  // Attached ONLY while the Admin modal is open and Firebase Admin is signed in (quota-efficient).
+  useEffect(() => {
+    if (!showWebhookModal || !firebaseUser) {
+      setActiveClients([]);
+      setPresenceError(null);
+      return;
+    }
+
+    setPresenceError(null);
+    const unsubPresence = subscribeActiveClientsForAdmin(
+      (clients) => {
+        setActiveClients(clients);
+        setPresenceError(null);
+        setNowTick(Date.now());
+      },
+      (errMsg) => {
+        setPresenceError(errMsg);
+      }
+    );
+
+    const tickTimer = setInterval(() => {
+      setNowTick(Date.now());
+    }, 15000);
+
+    return () => {
+      unsubPresence();
+      clearInterval(tickTimer);
+    };
+  }, [showWebhookModal, firebaseUser]);
+
+  const handleFirebaseAdminSignIn = async (): Promise<User | null> => {
+    setIsSigningInAdmin(true);
+    setPositionSyncError(null);
+    try {
+      const signedInUser = await firebaseAdminSignIn();
+      if (signedInUser) {
+        setFirebaseUser(signedInUser);
+        onNotify(`เข้าสู่ระบบแอดมิน Firebase สำเร็จ (${signedInUser.email})`);
+        return signedInUser;
+      }
+      return null;
+    } catch (err: any) {
+      const msg = err?.message || 'เข้าสู่ระบบแอดมินไม่สำเร็จ โปรดลองใหม่อีกครั้ง';
+      setPositionSyncError(msg);
+      onNotify(msg);
+      return null;
+    } finally {
+      setIsSigningInAdmin(false);
+    }
+  };
 
   const parseDraftPositionCandidates = (rawInput: string, baseList: string[]) => {
     const existingSet = new Set(baseList);
@@ -214,13 +304,25 @@ export const GoogleSheetsBar: React.FC<GoogleSheetsBarProps> = ({
         addedItems.push(candidate);
       }
     }
-    const nextList = [...baseList, ...addedItems].slice(0, MAX_OFFICER_POSITIONS);
+    const nextList = sortOfficerPositionsAlphabetically([...baseList, ...addedItems]).slice(0, MAX_OFFICER_POSITIONS);
     return { nextList, addedItems, duplicateItems };
   };
 
-  const pushPositionsToCloud = async (list: string[], successMessage: string) => {
+  const pushPositionsToCloud = async (list: string[], successMessage: string): Promise<boolean> => {
     setIsSyncingPositions(true);
+    setPositionSyncError(null);
     try {
+      // หากยังไม่ได้เข้าสู่ระบบแอดมิน Firebase Auth ให้เปิดหน้าต่างล็อกอิน Google แอดมินให้อัตโนมัติทันที
+      if (!auth.currentUser) {
+        const signedIn = await handleFirebaseAdminSignIn();
+        if (!signedIn) {
+          const msg = 'ยังไม่ได้เข้าสู่ระบบ Google แอดมิน (adjeabna@gmail.com) จึงยังไม่สามารถบันทึกลง Firebase Firestore และแจ้งเตือนเครื่องอื่นได้';
+          setPositionSyncError(msg);
+          onNotify(msg);
+          return false;
+        }
+      }
+
       const savedLocal = saveOfficerPositions(list.slice(0, MAX_OFFICER_POSITIONS), true);
       setOfficerPositions(savedLocal);
 
@@ -234,18 +336,27 @@ export const GoogleSheetsBar: React.FC<GoogleSheetsBarProps> = ({
         const nowStr = new Date().toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
         setFirestoreLastSaved(nowStr);
         setHasUnsavedPositionChanges(false);
+        setPositionSyncError(null);
+        // อ่านเวลาอัปเดตจริงจากเซิร์ฟเวอร์เพื่อให้ตารางสถานะเครื่องออนไลน์เทียบเวอร์ชันล่าสุดได้แม่นยำ 100%
+        fetchOfficerPositionsWithMetaFromFirestore()
+          .then((meta) => {
+            if (meta?.updatedAtMillis) {
+              setLatestCloudPositionsAtMs(meta.updatedAtMillis);
+            }
+          })
+          .catch(() => {});
         onNotify(`${successMessage} และส่งแจ้งเตือนไปยังทุกเครื่องที่เปิดใช้งานเรียบร้อยแล้ว!`);
         return true;
-      } else if (fbResult.reason === 'not_signed_in') {
-        setHasUnsavedPositionChanges(false);
-        onNotify(`${successMessage} (บันทึกในเครื่องนี้แล้ว — กรุณากด "เข้าสู่ระบบ Google แอดมิน" เพื่อซิงค์และแจ้งเตือนไปยังเครื่องอื่น)`);
-        return false;
       } else {
-        onNotify(fbResult.message || `${successMessage} (ไม่สามารถบันทึกลง Firebase Firestore ได้)`);
+        const errMsg = fbResult.message || 'ไม่สามารถบันทึกลง Firebase Firestore ได้';
+        setPositionSyncError(errMsg);
+        onNotify(errMsg);
         return false;
       }
-    } catch {
-      onNotify(`${successMessage} (บันทึกในเครื่องนี้แล้ว กรุณากดบันทึกและแจ้งเตือนอีกครั้ง)`);
+    } catch (err: any) {
+      const errMsg = err?.message || 'เกิดข้อผิดพลาดในการบันทึกลง Firebase Firestore โปรดลองใหม่อีกครั้ง';
+      setPositionSyncError(errMsg);
+      onNotify(errMsg);
       return false;
     } finally {
       setIsSyncingPositions(false);
@@ -292,7 +403,7 @@ export const GoogleSheetsBar: React.FC<GoogleSheetsBarProps> = ({
   };
 
   const handleResetOfficerPositions = () => {
-    const restored = [...DEFAULT_OFFICER_POSITIONS];
+    const restored = sortOfficerPositionsAlphabetically(DEFAULT_OFFICER_POSITIONS);
     setOfficerPositions(restored);
     setHasUnsavedPositionChanges(true);
     onNotify(`เตรียมคืนค่ารายการตำแหน่งเริ่มต้น (${restored.length} ตำแหน่ง) — กด "บันทึกตำแหน่ง & แจ้งเตือนทุกเครื่อง" เพื่อยืนยัน`);
@@ -507,22 +618,12 @@ function doPost(e) {
         finalList = nextList;
         setNewPositionInput('');
       }
-      const savedLocal = saveOfficerPositions(finalList.slice(0, MAX_OFFICER_POSITIONS), true);
-      setOfficerPositions(savedLocal);
-      setHasUnsavedPositionChanges(false);
-
-      const fbResult = await saveOfficerPositionsToFirestore(savedLocal);
-      syncOfficerPositionsToSheet(savedLocal, accessToken).catch(() => {});
-
-      setShowWebhookModal(false);
-      if (fbResult.synced) {
-        const nowStr = new Date().toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-        setFirestoreLastSaved(nowStr);
-        onNotify(`บันทึกการตั้งค่าและรายการตำแหน่ง (${savedLocal.length} ตำแหน่ง) พร้อมแจ้งเตือนทุกเครื่องที่เปิดใช้งานเรียบร้อยแล้ว!`);
-      } else if (fbResult.reason === 'not_signed_in') {
-        onNotify(`บันทึกการตั้งค่าแล้ว (กรุณาเข้าสู่ระบบ Google แอดมินในหน้าจัดการ Webhook เพื่อซิงค์และแจ้งเตือนตำแหน่งไปยังเครื่องอื่น)`);
-      } else {
-        onNotify(fbResult.message || 'บันทึกการตั้งค่าแล้ว แต่ไม่สามารถบันทึกรายการตำแหน่งขึ้น Firebase Firestore ได้');
+      const synced = await pushPositionsToCloud(
+        finalList,
+        `บันทึกการตั้งค่าและรายการตำแหน่ง (${finalList.length} ตำแหน่ง)`
+      );
+      if (synced) {
+        setShowWebhookModal(false);
       }
       return;
     }
@@ -1226,27 +1327,57 @@ function doPost(e) {
                 {!firebaseUser ? (
                   <div className="bg-[#FEF3C7] border-2 border-black rounded-lg p-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shadow-[2px_2px_0px_0px_#000000]">
                     <div className="text-[11px] font-bold text-black leading-snug">
-                      <strong className="font-black">ยืนยันตัวตนแอดมินเพื่อซิงค์ทุกเครื่อง:</strong> กดเข้าสู่ระบบด้วยบัญชี Google แอดมิน เพื่อให้การเพิ่ม/ลบตำแหน่งถูกบันทึกขึ้น <strong>Firebase Firestore</strong> และอัปเดตไปยังทุกเครื่องทันทีโดยไม่ต้องแก้โค้ด Apps Script
+                      <strong className="font-black">ยืนยันตัวตนแอดมินเพื่อซิงค์ทุกเครื่อง:</strong> กดเข้าสู่ระบบด้วยบัญชี Google แอดมิน (<code className="bg-white px-1 rounded border border-black">adjeabna@gmail.com</code>) เพื่อให้การเพิ่ม/ลบตำแหน่งถูกบันทึกขึ้น <strong>Firebase Firestore</strong> และเด้งแจ้งเตือนไปยังทุกเครื่องทันที
                     </div>
                     <button
                       type="button"
-                      onClick={onLogin}
-                      className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#FFE500] hover:bg-[#FDE047] border-2 border-black text-black text-xs font-black shadow-[2px_2px_0px_0px_#000000] active:translate-x-[1px] active:translate-y-[1px] active:shadow-none transition cursor-pointer shrink-0"
+                      onClick={handleFirebaseAdminSignIn}
+                      disabled={isSigningInAdmin}
+                      className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#FFE500] hover:bg-[#FDE047] border-2 border-black text-black text-xs font-black shadow-[2px_2px_0px_0px_#000000] active:translate-x-[1px] active:translate-y-[1px] active:shadow-none transition cursor-pointer shrink-0 disabled:opacity-50"
                     >
                       <UserCheck className="w-3.5 h-3.5 stroke-[2.5]" />
-                      <span>เข้าสู่ระบบ Google แอดมิน</span>
+                      <span>{isSigningInAdmin ? 'กำลังเข้าสู่ระบบ...' : 'เข้าสู่ระบบ Google แอดมิน'}</span>
                     </button>
                   </div>
                 ) : (
                   <div className="text-[11px] text-black font-bold leading-relaxed bg-white p-2.5 rounded-lg border-2 border-black flex flex-wrap items-center justify-between gap-2">
-                    <div>
+                    <div className="flex-1 min-w-0">
                       เชื่อมต่อบัญชีแอดมิน <strong className="bg-[#6EE7B7] px-1.5 py-0.5 rounded border border-black font-mono">{firebaseUser.email}</strong> แล้ว — เพิ่มหรือลบตำแหน่งได้หลายรายการ แล้วกด <strong>"บันทึกตำแหน่ง &amp; แจ้งเตือนทุกเครื่อง"</strong> เพื่อซิงค์และส่งแจ้งเตือนไปยังทุกเครื่องที่เปิดใช้งานพร้อมกันทันที (เพิ่มหลายตำแหน่งคั่นด้วย <code>,</code>)
                     </div>
-                    {firestoreLastSaved && (
-                      <span className="text-[10px] font-mono font-black bg-[#F3F4F6] px-2 py-0.5 rounded border border-black shrink-0">
-                        ซิงค์ล่าสุด {firestoreLastSaved} น.
-                      </span>
-                    )}
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {firestoreLastSaved && (
+                        <span className="text-[10px] font-mono font-black bg-[#D1FAE5] px-2 py-0.5 rounded border border-black">
+                          ซิงค์ Firestore ล่าสุด {firestoreLastSaved} น.
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={handleFirebaseAdminSignIn}
+                        disabled={isSigningInAdmin}
+                        className="px-2 py-0.5 rounded bg-[#F3F4F6] hover:bg-[#FFE500] border border-black text-[10px] font-black text-black transition cursor-pointer"
+                        title="สลับบัญชี Google แอดมิน"
+                      >
+                        เปลี่ยนบัญชี
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* แจ้งเตือนข้อผิดพลาดกรณีบันทึกขึ้น Firebase Firestore ไม่สำเร็จ */}
+                {positionSyncError && (
+                  <div className="bg-[#FECACA] border-2 border-black rounded-lg p-2.5 flex items-start gap-2 text-[11px] font-black text-black shadow-[2px_2px_0px_0px_#000000]">
+                    <AlertCircle className="w-4 h-4 text-red-900 shrink-0 mt-0.5 stroke-[2.5]" />
+                    <div className="flex-1 leading-snug">
+                      <div>ยังไม่สามารถซิงค์ขึ้น Firebase Firestore ได้:</div>
+                      <div className="font-bold text-slate-900 mt-0.5">{positionSyncError}</div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setPositionSyncError(null)}
+                      className="p-0.5 rounded bg-white border border-black hover:bg-red-100 cursor-pointer shrink-0"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
                   </div>
                 )}
 
@@ -1281,7 +1412,7 @@ function doPost(e) {
                 <div className="bg-white border-2 border-black rounded-lg p-2.5 shadow-[2px_2px_0px_0px_#000000]">
                   <div className="flex items-center justify-between flex-wrap gap-2 mb-2 pb-1.5 border-b border-black/20">
                     <span className="text-[11px] font-black text-black flex items-center gap-1.5 flex-wrap">
-                      <span>รายการตำแหน่งที่แสดงในแบบฟอร์มปัจจุบัน (ทุกเครื่อง):</span>
+                      <span>รายการตำแหน่งที่แสดงในแบบฟอร์มปัจจุบัน (เรียง ก-ฮ):</span>
                       {hasUnsavedPositionChanges && (
                         <span className="text-[10px] font-black bg-[#FEF08A] text-black px-2 py-0.5 rounded border border-black animate-pulse">
                           มีการแก้ไขรอการบันทึก
@@ -1312,33 +1443,75 @@ function doPost(e) {
                     </div>
                   </div>
 
-                  {officerPositions.length === 0 ? (
-                    <div className="text-center py-4 text-xs font-bold text-slate-600">
-                      ยังไม่มีรายการตำแหน่ง กรุณาเพิ่มตำแหน่งใหม่ หรือกด "คืนค่าเริ่มต้น"
-                    </div>
-                  ) : (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-48 overflow-y-auto pr-1">
-                      {officerPositions.map((pos, idx) => (
-                        <div
-                          key={pos}
-                          className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[#F8FAFC] border border-black/80 text-[11px] font-bold text-black"
-                        >
-                          <span className="truncate" title={pos}>
-                            <span className="font-mono font-black text-slate-600 mr-1.5">{idx + 1}.</span>
-                            {pos}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => handleRemoveOfficerPosition(pos)}
-                            className="p-1 rounded bg-white hover:bg-[#FECACA] border border-black text-black transition cursor-pointer shrink-0"
-                            title={`ลบตำแหน่ง "${pos}"`}
-                          >
-                            <Trash2 className="w-3 h-3" />
-                          </button>
+                  {/* ช่องพิมพ์ค้นหาตำแหน่งภายในรายการแอดมิน */}
+                  <div className="relative mb-2">
+                    <Search className="w-3.5 h-3.5 text-slate-600 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none stroke-[2.5]" />
+                    <input
+                      type="text"
+                      value={positionFilterQuery}
+                      onChange={(e) => setPositionFilterQuery(e.target.value)}
+                      placeholder="พิมพ์ค้นหาตำแหน่งในรายการ..."
+                      className="w-full pl-8 pr-8 py-1.5 bg-[#F8FAFC] border border-black rounded-lg text-[11px] font-bold text-black focus:outline-hidden focus:bg-[#FFFBEB]"
+                    />
+                    {positionFilterQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setPositionFilterQuery('')}
+                        className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 rounded hover:bg-[#FECACA] text-black cursor-pointer"
+                        title="ล้างคำค้นหา"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
+
+                  {(() => {
+                    const sortedList = sortOfficerPositionsAlphabetically(officerPositions);
+                    const q = positionFilterQuery.trim().toLowerCase();
+                    const visibleList = q
+                      ? sortedList.filter((p) => p.toLowerCase().includes(q))
+                      : sortedList;
+
+                    if (sortedList.length === 0) {
+                      return (
+                        <div className="text-center py-4 text-xs font-bold text-slate-600">
+                          ยังไม่มีรายการตำแหน่ง กรุณาเพิ่มตำแหน่งใหม่ หรือกด "คืนค่าเริ่มต้น"
                         </div>
-                      ))}
-                    </div>
-                  )}
+                      );
+                    }
+
+                    if (visibleList.length === 0) {
+                      return (
+                        <div className="text-center py-4 text-xs font-bold text-slate-600">
+                          ไม่พบตำแหน่งที่ตรงกับ "{positionFilterQuery}"
+                        </div>
+                      );
+                    }
+
+                    return (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-48 overflow-y-auto pr-1">
+                        {visibleList.map((pos, idx) => (
+                          <div
+                            key={pos}
+                            className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[#F8FAFC] border border-black/80 text-[11px] font-bold text-black"
+                          >
+                            <span className="truncate" title={pos}>
+                              <span className="font-mono font-black text-slate-600 mr-1.5">{idx + 1}.</span>
+                              {pos}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveOfficerPosition(pos)}
+                              className="p-1 rounded bg-white hover:bg-[#FECACA] border border-black text-black transition cursor-pointer shrink-0"
+                              title={`ลบตำแหน่ง "${pos}"`}
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    );
+                  })()}
 
                   {/* แถบกดบันทึกตำแหน่งและแจ้งเตือนทุกเครื่อง */}
                   <div className={`mt-2.5 pt-2.5 border-t-2 border-black flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 rounded-lg p-2 ${
@@ -1368,6 +1541,151 @@ function doPost(e) {
                     </button>
                   </div>
                 </div>
+
+                {/* แผงตรวจสอบจำนวนเครื่องที่กำลังเปิดใช้งานอยู่และสถานะรับอัปเดตล่าสุด (Admin Live Monitor) */}
+                {(() => {
+                  const onlineClients = activeClients.filter(
+                    (c) => c.lastSeenAtMs > 0 && nowTick - c.lastSeenAtMs <= ONLINE_WINDOW_MS
+                  );
+                  const syncedOnlineCount =
+                    latestCloudPositionsAtMs > 0
+                      ? onlineClients.filter(
+                          (c) => c.syncedPositionsAtMs >= latestCloudPositionsAtMs - 1000
+                        ).length
+                      : 0;
+
+                  const formatRelativeSeen = (tsMs: number) => {
+                    if (!tsMs) return 'กำลังเชื่อมต่อ';
+                    const diffSec = Math.max(0, Math.floor((nowTick - tsMs) / 1000));
+                    if (diffSec < 30) return 'เมื่อสักครู่';
+                    if (diffSec < 60) return `${diffSec} วิ ที่แล้ว`;
+                    const diffMin = Math.floor(diffSec / 60);
+                    return `${diffMin} นาทีที่แล้ว`;
+                  };
+
+                  return (
+                    <div className="bg-white border-2 border-black rounded-lg p-3 shadow-[2px_2px_0px_0px_#000000] space-y-2.5">
+                      <div className="flex items-center justify-between flex-wrap gap-2 pb-1.5 border-b border-black/20">
+                        <div className="text-[11px] font-black text-black flex items-center gap-1.5">
+                          <Monitor className="w-3.5 h-3.5 text-black stroke-[2.5]" />
+                          <span>สถานะเครื่องที่กำลังเปิดใช้งาน &amp; การรับอัปเดตตำแหน่ง (เรียลไทม์)</span>
+                        </div>
+                        {firebaseUser && !presenceError && (
+                          <span className="inline-flex items-center gap-1.5 text-[10px] font-black bg-[#D1FAE5] text-black px-2 py-0.5 rounded border border-black">
+                            <span className="w-2 h-2 rounded-full bg-emerald-600 animate-pulse" />
+                            <span>กำลังออนไลน์ {onlineClients.length} เครื่อง</span>
+                          </span>
+                        )}
+                      </div>
+
+                      {!firebaseUser ? (
+                        <div className="text-[11px] font-bold text-slate-700 bg-[#F8FAFC] border border-dashed border-black/40 rounded-lg p-2.5">
+                          เข้าสู่ระบบด้วยบัญชี <strong>Google แอดมิน</strong> ด้านบน เพื่อดูจำนวนเครื่องที่กำลังเปิดใช้งานอยู่และตรวจสอบว่าแต่ละเครื่องได้รับอัปเดตตำแหน่งล่าสุดแล้วหรือยัง
+                        </div>
+                      ) : presenceError ? (
+                        <div className="text-[11px] font-bold text-red-900 bg-[#FECACA] border border-black rounded-lg p-2">
+                          {presenceError}
+                        </div>
+                      ) : (
+                        <>
+                          {/* 3 สรุปตัวเลขสำคัญ */}
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                            <div className="bg-[#ECFDF5] border-2 border-black rounded-lg px-2.5 py-2">
+                              <div className="text-[10px] font-extrabold text-slate-700">เครื่องที่เปิดใช้งานอยู่ขณะนี้</div>
+                              <div className="text-base font-black text-black mt-0.5 flex items-baseline gap-1">
+                                <span>{onlineClients.length}</span>
+                                <span className="text-[11px] font-bold">เครื่อง/แท็บ</span>
+                              </div>
+                            </div>
+
+                            <div className={`border-2 border-black rounded-lg px-2.5 py-2 ${
+                              latestCloudPositionsAtMs > 0 && onlineClients.length > 0 && syncedOnlineCount === onlineClients.length
+                                ? 'bg-[#D1FAE5]'
+                                : 'bg-[#FEF3C7]'
+                            }`}>
+                              <div className="text-[10px] font-extrabold text-slate-700">รับอัปเดตตำแหน่งล่าสุดแล้ว</div>
+                              <div className="text-base font-black text-black mt-0.5 flex items-baseline gap-1">
+                                <span>
+                                  {latestCloudPositionsAtMs > 0
+                                    ? `${syncedOnlineCount}/${onlineClients.length}`
+                                    : 'รอการบันทึกแรก'}
+                                </span>
+                                {latestCloudPositionsAtMs > 0 && (
+                                  <span className="text-[11px] font-bold">เครื่อง</span>
+                                )}
+                              </div>
+                            </div>
+
+                            <div className="bg-[#EFF6FF] border-2 border-black rounded-lg px-2.5 py-2">
+                              <div className="text-[10px] font-extrabold text-slate-700">อัปเดตบนฐานข้อมูลกลางล่าสุด</div>
+                              <div className="text-xs font-mono font-black text-black mt-1 flex items-center gap-1">
+                                <Clock className="w-3.5 h-3.5 shrink-0" />
+                                <span>
+                                  {latestCloudPositionsAtMs > 0
+                                    ? `${new Date(latestCloudPositionsAtMs).toLocaleTimeString('th-TH', {
+                                        hour: '2-digit',
+                                        minute: '2-digit',
+                                        second: '2-digit',
+                                      })} น.`
+                                    : 'ยังไม่เคยบันทึกขึ้น Firestore'}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* รายการเครื่องที่กำลังออนไลน์ */}
+                          {onlineClients.length === 0 ? (
+                            <div className="text-center py-2.5 text-[11px] font-bold text-slate-600 bg-[#F8FAFC] rounded-lg border border-black/20">
+                              กำลังรอสัญญาณเชื่อมต่อจากเครื่องที่เปิดใช้งาน...
+                            </div>
+                          ) : (
+                            <div className="space-y-1 max-h-36 overflow-y-auto pr-1">
+                              {onlineClients.map((client, idx) => {
+                                const isThisDevice = client.clientId === localClientId;
+                                const isSyncedLatest =
+                                  latestCloudPositionsAtMs > 0 &&
+                                  client.syncedPositionsAtMs >= latestCloudPositionsAtMs - 1000;
+                                return (
+                                  <div
+                                    key={client.clientId}
+                                    className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[#F8FAFC] border border-black/60 text-[11px]"
+                                  >
+                                    <div className="flex items-center gap-2 min-w-0">
+                                      <span className="w-2 h-2 rounded-full bg-emerald-500 border border-black shrink-0" />
+                                      <span className="font-mono font-black text-slate-500 shrink-0">#{idx + 1}</span>
+                                      <span className="font-black text-black truncate">{client.deviceLabel}</span>
+                                      {isThisDevice && (
+                                        <span className="text-[9.5px] font-black bg-[#E9D5FF] text-black px-1.5 py-0.2 rounded border border-black shrink-0">
+                                          เครื่องนี้
+                                        </span>
+                                      )}
+                                      <span className="text-[10px] font-bold text-slate-600 hidden sm:inline shrink-0">
+                                        ({client.positionsCount} ตำแหน่ง · {formatRelativeSeen(client.lastSeenAtMs)})
+                                      </span>
+                                    </div>
+                                    <span className={`text-[10px] font-black px-2 py-0.5 rounded border border-black shrink-0 ${
+                                      latestCloudPositionsAtMs === 0
+                                        ? 'bg-white text-slate-700'
+                                        : isSyncedLatest
+                                        ? 'bg-[#6EE7B7] text-black'
+                                        : 'bg-[#FEF08A] text-black'
+                                    }`}>
+                                      {latestCloudPositionsAtMs === 0
+                                        ? 'เชื่อมต่ออยู่'
+                                        : isSyncedLatest
+                                        ? '✓ รับอัปเดตแล้ว'
+                                        : 'รอรับอัปเดต...'}
+                                    </span>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
 
               {/* รูปแบบการจัดเก็บข้อมูล: 1 แถวต่อแรงงาน 1 คน (เปิดใช้งานถาวร ไม่ต้องเลือก) */}

@@ -95,7 +95,8 @@ export const initAuth = (
 export const googleSignIn = async (forceConsent = false): Promise<{ user: User; accessToken: string } | null> => {
   try {
     isSigningIn = true;
-    const provider = createGoogleProvider(forceConsent);
+    const shouldForceConsent = forceConsent === true;
+    const provider = createGoogleProvider(shouldForceConsent);
     const result = await signInWithPopup(auth, provider);
     const credential = GoogleAuthProvider.credentialFromResult(result);
     if (!credential?.accessToken) {
@@ -138,7 +139,52 @@ export const googleSignIn = async (forceConsent = false): Promise<{ user: User; 
       throw new Error('เบราว์เซอร์บล็อกหน้าต่างเข้าสู่ระบบ กรุณาอนุญาตป๊อปอัป (Allow Popups) ในแถบที่อยู่ของเบราว์เซอร์แล้วลองใหม่อีกครั้ง');
     }
 
+    if (errorCode === 'auth/unauthorized-domain' || errorMsg.includes('unauthorized-domain')) {
+      throw new Error(`โดเมน ${window.location.hostname} ยังไม่ได้รับอนุญาตใน Firebase Authentication (Authorized Domains)`);
+    }
+
     console.error('Google Sign in error:', error);
+    throw error;
+  } finally {
+    isSigningIn = false;
+  }
+};
+
+/**
+ * Clean Firebase Authentication Sign-In for Admin Firestore writes.
+ * Does NOT request restricted Google Workspace / Sheets scopes so Google OAuth never blocks it.
+ */
+export const firebaseAdminSignIn = async (): Promise<User | null> => {
+  try {
+    isSigningIn = true;
+    const provider = new GoogleAuthProvider();
+    provider.setCustomParameters({
+      prompt: 'select_account',
+    });
+    const result = await signInWithPopup(auth, provider);
+    return result.user;
+  } catch (error: any) {
+    const errorCode = error?.code || '';
+    const errorMsg = error?.message || '';
+
+    if (
+      errorCode === 'auth/popup-closed-by-user' ||
+      errorCode === 'auth/cancelled-popup-request' ||
+      errorMsg.includes('popup-closed-by-user') ||
+      errorMsg.includes('cancelled-popup-request')
+    ) {
+      return null;
+    }
+
+    if (errorCode === 'auth/popup-blocked' || errorMsg.includes('popup-blocked')) {
+      throw new Error('เบราว์เซอร์บล็อกหน้าต่างเข้าสู่ระบบ กรุณาอนุญาตป๊อปอัป (Allow Popups) แล้วลองใหม่อีกครั้ง');
+    }
+
+    if (errorCode === 'auth/unauthorized-domain' || errorMsg.includes('unauthorized-domain')) {
+      throw new Error(`โดเมน "${window.location.hostname}" ยังไม่ได้เพิ่มใน Firebase Authentication > Authorized Domains กรุณาเพิ่มโดเมนนี้ใน Firebase Console หรือเปิดใช้งานผ่านลิงก์ AI Studio`);
+    }
+
+    console.error('Firebase Admin Sign-In error:', error);
     throw error;
   } finally {
     isSigningIn = false;

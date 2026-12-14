@@ -40,8 +40,10 @@ import {
 } from './services/googleSheets';
 import {
   subscribeOfficerPositionsFromFirestore,
+  getLatestPositionsSyncMeta,
   OfficerPositionsRemoteUpdate,
 } from './services/firestorePositions';
+import { startClientPresenceHeartbeat } from './services/firestorePresence';
 import { User } from 'firebase/auth';
 import { VersionUpdateBanner } from './components/VersionUpdateBanner';
 import { PositionUpdateBanner } from './components/PositionUpdateBanner';
@@ -275,6 +277,7 @@ export default function App() {
   }, []);
 
   // Real-time Firebase Firestore sync for shared Officer Positions list across all devices
+  // + lightweight non-PII presence heartbeat for Admin live active-devices & sync monitor
   useEffect(() => {
     const unsubscribePositions = subscribeOfficerPositionsFromFirestore(
       undefined,
@@ -285,8 +288,10 @@ export default function App() {
         }
       }
     );
+    const stopHeartbeat = startClientPresenceHeartbeat(getLatestPositionsSyncMeta);
     return () => {
       unsubscribePositions();
+      stopHeartbeat();
     };
   }, []);
 
@@ -733,7 +738,7 @@ export default function App() {
           user={user}
           accessToken={accessToken}
           records={records}
-          onLogin={handleGoogleLogin}
+          onLogin={() => handleGoogleLogin(false)}
           onLogout={handleGoogleLogout}
           onNotify={showToast}
           onPullFromSheet={handlePullFromSheet}

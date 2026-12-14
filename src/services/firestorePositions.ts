@@ -5,6 +5,7 @@ import {
   getOfficerPositions,
   normalizePositionList,
 } from '../utils/officerPositionConfig';
+import { reportClientPresence } from './firestorePresence';
 
 export const OFFICER_POSITIONS_DOC_PATH = 'app_config/officer_positions';
 export const MAX_OFFICER_POSITIONS = 100;
@@ -21,6 +22,20 @@ export interface OfficerPositionsRemoteUpdate {
 // Tracks the exact timestamp of writes initiated by THIS browser tab so the admin's own
 // tab won't show a duplicate "Admin updated positions" banner, while all other tabs & devices do.
 let lastLocalFirestoreWriteAt = 0;
+
+// Latest confirmed Firestore officer_positions metadata applied on this client
+let latestSyncedPositionsAtMs = 0;
+let latestPositionsCount = getOfficerPositions().length;
+
+export function getLatestPositionsSyncMeta(): {
+  positionsCount: number;
+  syncedPositionsAtMs: number;
+} {
+  return {
+    positionsCount: latestPositionsCount,
+    syncedPositionsAtMs: latestSyncedPositionsAtMs,
+  };
+}
 
 /**
  * Defensive payload sanitization synchronized verbatim with firebase-blueprint.json & firestore.rules:
@@ -49,11 +64,12 @@ function extractTimestampMillis(value: unknown): number | null {
 
 /**
  * Real-time subscription to /app_config/officer_positions on Firebase Firestore.
- * Every device automatically updates its "ตำแหน่ง" dropdown and receives a live notification
- * whenever an admin saves changes to the officer positions list.
+ * Every device automatically updates its "ตำแหน่ง" dropdown, receives a live notification,
+ * and reports its updated sync timestamp back to /client_presence so the Admin monitor
+ * can verify how many open devices received the latest update.
  */
 export function subscribeOfficerPositionsFromFirestore(
-  onPositionsUpdated?: (positions: string[]) => void,
+  onPositionsUpdated?: (positions: string[], updatedAtMillis?: number | null) => void,
   onConnectionState?: (state: 'synced' | 'empty' | 'error') => void,
   onRemoteUpdate?: (update: OfficerPositionsRemoteUpdate) => void
 ): () => void {
@@ -61,6 +77,14 @@ export function subscribeOfficerPositionsFromFirestore(
   let hasInitialized = false;
   let previousPositions: string[] | null = null;
   let lastUpdatedAtMillis: number | null = null;
+  let ackTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const schedulePresenceAck = (count: number, tsMs: number) => {
+    if (ackTimer) clearTimeout(ackTimer);
+    ackTimer = setTimeout(() => {
+      reportClientPresence(count, tsMs).catch(() => {});
+    }, 800);
+  };
 
   const unsubscribe = onSnapshot(
     docRef,
@@ -73,13 +97,20 @@ export function subscribeOfficerPositionsFromFirestore(
             const updatedAtMillis = extractTimestampMillis(data?.updatedAt);
 
             applyRemoteOfficerPositions(cleaned, true);
-            onPositionsUpdated?.(cleaned);
+            latestPositionsCount = cleaned.length;
+            if (updatedAtMillis !== null) {
+              latestSyncedPositionsAtMs = updatedAtMillis;
+            }
+            onPositionsUpdated?.(cleaned, updatedAtMillis);
             onConnectionState?.('synced');
 
             if (!hasInitialized) {
               hasInitialized = true;
               previousPositions = cleaned;
               lastUpdatedAtMillis = updatedAtMillis;
+              if (updatedAtMillis !== null) {
+                schedulePresenceAck(cleaned.length, updatedAtMillis);
+              }
               return;
             }
 
@@ -108,12 +139,15 @@ export function subscribeOfficerPositionsFromFirestore(
             }
 
             if (listChanged || timestampChanged) {
+              const effectiveTs = updatedAtMillis ?? Date.now();
+              schedulePresenceAck(cleaned.length, effectiveTs);
+
               const isLocalWriter = Date.now() - lastLocalFirestoreWriteAt < 6000;
               onRemoteUpdate?.({
                 positions: cleaned,
                 added,
                 removed,
-                updatedAtMillis: updatedAtMillis ?? Date.now(),
+                updatedAtMillis: effectiveTs,
                 isLocalWriter,
               });
             }
@@ -125,6 +159,7 @@ export function subscribeOfficerPositionsFromFirestore(
       if (!hasInitialized) {
         hasInitialized = true;
         previousPositions = getOfficerPositions();
+        latestPositionsCount = previousPositions.length;
       }
       onConnectionState?.('empty');
     },
@@ -139,13 +174,19 @@ export function subscribeOfficerPositionsFromFirestore(
     }
   );
 
-  return unsubscribe;
+  return () => {
+    if (ackTimer) clearTimeout(ackTimer);
+    unsubscribe();
+  };
 }
 
 /**
- * One-time read of /app_config/officer_positions from Firebase Firestore.
+ * One-time read of /app_config/officer_positions from Firebase Firestore including server timestamp.
  */
-export async function fetchOfficerPositionsFromFirestore(): Promise<string[] | null> {
+export async function fetchOfficerPositionsWithMetaFromFirestore(): Promise<{
+  positions: string[];
+  updatedAtMillis: number | null;
+} | null> {
   const docRef = doc(db, 'app_config', 'officer_positions');
   try {
     const snapshot = await getDoc(docRef);
@@ -153,7 +194,9 @@ export async function fetchOfficerPositionsFromFirestore(): Promise<string[] | n
     const data = snapshot.data();
     if (!Array.isArray(data?.positions)) return null;
     const cleaned = sanitizePositionsForFirestore(data.positions);
-    return cleaned.length > 0 ? cleaned : null;
+    if (cleaned.length === 0) return null;
+    const updatedAtMillis = extractTimestampMillis(data?.updatedAt);
+    return { positions: cleaned, updatedAtMillis };
   } catch (error) {
     try {
       handleFirestoreError(error, OperationType.GET, OFFICER_POSITIONS_DOC_PATH);
@@ -161,6 +204,14 @@ export async function fetchOfficerPositionsFromFirestore(): Promise<string[] | n
       return null;
     }
   }
+}
+
+/**
+ * One-time read of /app_config/officer_positions from Firebase Firestore.
+ */
+export async function fetchOfficerPositionsFromFirestore(): Promise<string[] | null> {
+  const result = await fetchOfficerPositionsWithMetaFromFirestore();
+  return result ? result.positions : null;
 }
 
 /**

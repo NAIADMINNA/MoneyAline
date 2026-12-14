@@ -54,6 +54,7 @@ import {
   OFFICER_POSITIONS_EVENT,
   OFFICER_POSITIONS_STORAGE_KEY,
 } from '../utils/officerPositionConfig';
+import { OfficerPositionCombobox } from './OfficerPositionCombobox';
 
 interface DepositFormProps {
   onSave: (record: DepositRecord, printImmediately: boolean) => void;
@@ -1882,23 +1883,11 @@ export const DepositForm: React.FC<DepositFormProps> = ({
                   </button>
                 )}
               </div>
-              <select
+              <OfficerPositionCombobox
                 value={formData.officerPosition}
-                onChange={(e) => handleInputChange('officerPosition', e.target.value)}
-                className="w-full px-3.5 py-2 text-sm rounded-lg border-2 border-black bg-white shadow-[2px_2px_0px_0px_#000000] focus:outline-none focus:bg-[#FFFBEB] transition-all text-black font-bold cursor-pointer"
-              >
-                <option value="">-- เลือกตำแหน่งเจ้าหน้าที่ --</option>
-                {officerPositions.map((pos) => (
-                  <option key={pos} value={pos}>
-                    {pos}
-                  </option>
-                ))}
-                {formData.officerPosition && !officerPositions.includes(formData.officerPosition) && (
-                  <option value={formData.officerPosition}>
-                    {formData.officerPosition}
-                  </option>
-                )}
-              </select>
+                positions={officerPositions}
+                onChange={(val) => handleInputChange('officerPosition', val)}
+              />
             </div>
 
             {/* สำนักงานจัดหางาน */}

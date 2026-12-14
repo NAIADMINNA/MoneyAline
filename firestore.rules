@@ -16,6 +16,10 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidClientId(id) {
+      return id is string && id.size() >= 12 && id.size() <= 64 && id.matches('^dev_[a-zA-Z0-9_\\-]+$');
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -73,6 +77,23 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidClientPresence(data) {
+      return data.keys().hasAll(['clientId', 'deviceLabel', 'positionsCount', 'syncedPositionsAtMs', 'lastSeenAt', 'createdAt'])
+        && data.keys().hasOnly(['clientId', 'deviceLabel', 'positionsCount', 'syncedPositionsAtMs', 'lastSeenAt', 'createdAt'])
+        && isValidClientId(data.clientId)
+        && data.deviceLabel is string
+        && data.deviceLabel.size() >= 1
+        && data.deviceLabel.size() <= 60
+        && data.positionsCount is int
+        && data.positionsCount >= 0
+        && data.positionsCount <= 100
+        && data.syncedPositionsAtMs is int
+        && data.syncedPositionsAtMs >= 0
+        && data.syncedPositionsAtMs <= 9999999999999
+        && data.lastSeenAt is timestamp
+        && data.createdAt is timestamp;
+    }
+
     // ===============================================================
     // Collection: /app_config/{configId}
     // Singleton public non-PII dropdown config at /app_config/officer_positions
@@ -125,6 +146,38 @@ service cloud.firestore {
       allow delete: if isSignedIn()
         && isValidId(adminId)
         && adminId != request.auth.uid
+        && isAdmin();
+    }
+
+    // ===============================================================
+    // Collection: /client_presence/{clientId}
+    // Anonymous non-PII active device heartbeats & sync status (Admin-only reads)
+    // ===============================================================
+    match /client_presence/{clientId} {
+      allow get: if isSignedIn()
+        && isValidClientId(clientId)
+        && isAdmin();
+
+      allow list: if isSignedIn() && isAdmin();
+
+      allow create: if isValidClientId(clientId)
+        && isValidClientPresence(incoming())
+        && incoming().clientId == clientId
+        && incoming().createdAt == request.time
+        && incoming().lastSeenAt == request.time;
+
+      allow update: if isValidClientId(clientId)
+        && isValidClientPresence(incoming())
+        && incoming().clientId == existing().clientId
+        && incoming().createdAt == existing().createdAt
+        && incoming().lastSeenAt == request.time
+        && (
+          isAdmin()
+          || incoming().diff(existing()).affectedKeys().hasOnly(['deviceLabel', 'positionsCount', 'syncedPositionsAtMs', 'lastSeenAt'])
+        );
+
+      allow delete: if isSignedIn()
+        && isValidClientId(clientId)
         && isAdmin();
     }
   }

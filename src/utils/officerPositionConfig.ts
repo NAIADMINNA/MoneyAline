@@ -43,8 +43,20 @@ export function isWithinLocalPositionWriteGracePeriod(graceMs = 8000): boolean {
   return Date.now() - lastLocalPositionWriteAt < graceMs;
 }
 
+const thaiPositionCollator = new Intl.Collator('th', {
+  sensitivity: 'base',
+  numeric: true,
+});
+
 /**
- * ทำความสะอาดและลบรายการซ้ำ
+ * เรียงลำดับชื่อตำแหน่งตามตัวอักษรภาษาไทย (ก-ฮ) และอังกฤษ (A-Z)
+ */
+export function sortOfficerPositionsAlphabetically(list: string[]): string[] {
+  return [...list].sort((a, b) => thaiPositionCollator.compare(a, b));
+}
+
+/**
+ * ทำความสะอาด ลบรายการซ้ำ และเรียงลำดับตามตัวอักษร (ก-ฮ)
  */
 export function normalizePositionList(list: string[]): string[] {
   const seen = new Set<string>();
@@ -56,7 +68,7 @@ export function normalizePositionList(list: string[]): string[] {
       cleaned.push(trimmed);
     }
   }
-  return cleaned;
+  return sortOfficerPositionsAlphabetically(cleaned);
 }
 
 /**
@@ -74,7 +86,7 @@ export function getOfficerPositions(): string[] {
   } catch {
     // ignore storage read errors
   }
-  return [...DEFAULT_OFFICER_POSITIONS];
+  return sortOfficerPositionsAlphabetically(DEFAULT_OFFICER_POSITIONS);
 }
 
 /**

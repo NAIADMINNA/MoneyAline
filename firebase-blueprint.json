@@ -48,6 +48,52 @@
         }
       },
       "required": ["role", "addedBy", "createdAt"]
+    },
+    "ClientPresence": {
+      "title": "Active Client Presence & Sync Status",
+      "description": "Anonymous non-PII heartbeat and latest officer-positions sync acknowledgement reported by each open browser session for the admin live monitor.",
+      "type": "object",
+      "properties": {
+        "clientId": {
+          "type": "string",
+          "minLength": 12,
+          "maxLength": 64,
+          "pattern": "^dev_[a-zA-Z0-9_\\-]+$",
+          "description": "Opaque random session identifier matching the document ID."
+        },
+        "deviceLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Generic non-PII OS and browser label (e.g., Windows · Chrome)."
+        },
+        "positionsCount": {
+          "type": "integer",
+          "description": "Number of officer positions currently loaded on this client (0 to 100)."
+        },
+        "syncedPositionsAtMs": {
+          "type": "integer",
+          "description": "Server timestamp in milliseconds of the latest /app_config/officer_positions snapshot applied on this client (0 if none yet)."
+        },
+        "lastSeenAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the client's most recent heartbeat."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable server timestamp when this client session first connected."
+        }
+      },
+      "required": [
+        "clientId",
+        "deviceLabel",
+        "positionsCount",
+        "syncedPositionsAtMs",
+        "lastSeenAt",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -58,6 +104,10 @@
     "/admins/{adminId}": {
       "schema": { "$ref": "#/entities/AdminUser" },
       "description": "Registry of additional admin UIDs authorized to manage shared app configuration."
+    },
+    "/client_presence/{clientId}": {
+      "schema": { "$ref": "#/entities/ClientPresence" },
+      "description": "Active client session heartbeats and officer-positions sync acknowledgements (admin-only read/list/delete; strict schema non-PII write)."
     }
   }
 }
