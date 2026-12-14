@@ -58,7 +58,7 @@ export const WebhookPasswordModal: React.FC<WebhookPasswordModalProps> = ({
                 ยืนยันรหัสผ่านผู้ดูแลระบบ
               </h3>
               <p className="text-xs text-slate-800 font-bold mt-0.5">
-                เพื่อเปิดการจัดการ Webhook และแสดงข้อมูลการเชื่อมต่อ
+                เพื่อเปิดหน้าต่างผู้พัฒนาระบบ และแสดงข้อมูลการเชื่อมต่อ
               </p>
             </div>
           </div>
@@ -115,7 +115,7 @@ export const WebhookPasswordModal: React.FC<WebhookPasswordModalProps> = ({
           <div className="bg-[#E9D5FF] border-2 border-black rounded-xl p-3 text-xs text-black font-bold flex items-start gap-2 shadow-[3px_3px_0px_0px_#000000]">
             <ShieldCheck className="w-4 h-4 text-black shrink-0 mt-0.5" />
             <span>
-              เมื่อใส่รหัสผ่านถูกต้อง ระบบจะเปิดหน้าต่าง <strong>จัดการ Webhook</strong> และปลดล็อกแสดงหัวข้อแถบเชื่อมต่อ Google Sheets ให้ทันที
+              เมื่อใส่รหัสผ่านถูกต้อง ระบบจะเปิดหน้าต่าง <strong>ผู้พัฒนาระบบ</strong> และปลดล็อกแสดงหัวข้อแถบเชื่อมต่อ Google Sheets ให้ทันที
             </span>
           </div>
 

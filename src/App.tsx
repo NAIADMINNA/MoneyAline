@@ -302,7 +302,7 @@ export default function App() {
     setIsAdminUnlocked(true);
     setShowPasswordModal(false);
     setShowWebhookModal(true);
-    showToast('รหัสผ่านถูกต้อง ปลดล็อกการจัดการ Webhook และแสดงหัวข้อที่ซ่อนเรียบร้อยแล้ว');
+    showToast('รหัสผ่านถูกต้อง ปลดล็อกเมนูผู้พัฒนาระบบและแสดงหัวข้อที่ซ่อนเรียบร้อยแล้ว');
   };
 
   useEffect(() => {
@@ -827,10 +827,10 @@ export default function App() {
                 }
               }}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border-2 border-black bg-[#E9D5FF] hover:bg-[#D8B4FE] text-black text-xs font-extrabold transition-all duration-150 shadow-[3px_3px_0px_0px_#000000] hover:-translate-x-0.5 hover:-translate-y-0.5 hover:shadow-[4px_4px_0px_0px_#000000] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none cursor-pointer"
-              title="เปิดหน้าต่างตั้งค่า จัดการ Webhook (ต้องใช้รหัสผ่าน)"
+              title="เปิดหน้าต่างตั้งค่า ผู้พัฒนาระบบ (ต้องใช้รหัสผ่าน)"
             >
               <Settings2 className="w-3.5 h-3.5 text-black stroke-[2.5]" />
-              <span>จัดการ Webhook</span>
+              <span>ผู้พัฒนาระบบ</span>
             </button>
 
             <div className="hidden sm:flex items-center gap-2 text-xs bg-[#FDE68A] border-2 border-black px-3.5 py-1.5 rounded-lg shadow-[3px_3px_0px_0px_#000000]">

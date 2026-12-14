@@ -22,7 +22,7 @@ export interface EmploymentOfficeItem {
 
 export const OFFICE_REGIONS: OfficeRegionTab[] = [
   { id: 'all', label: 'ทุกภูมิภาค' },
-  { id: 'bangkok_central', label: 'กทม. / ส่วนกลาง' },
+  { id: 'bangkok_central', label: 'กรุงเทพมหานคร' },
   { id: 'central', label: 'ภาคกลาง' },
   { id: 'north', label: 'ภาคเหนือ' },
   { id: 'northeast', label: 'ภาคอีสาน' },
@@ -32,7 +32,7 @@ export const OFFICE_REGIONS: OfficeRegionTab[] = [
 ];
 
 const REGION_LABEL_MAP: Record<Exclude<OfficeRegionId, 'all'>, string> = {
-  bangkok_central: 'กทม. / ส่วนกลาง',
+  bangkok_central: 'กรุงเทพมหานคร',
   central: 'ภาคกลาง',
   north: 'ภาคเหนือ',
   northeast: 'ภาคตะวันออกเฉียงเหนือ',
@@ -42,10 +42,8 @@ const REGION_LABEL_MAP: Record<Exclude<OfficeRegionId, 'all'>, string> = {
 };
 
 const RAW_OFFICES_BY_REGION: Record<Exclude<OfficeRegionId, 'all'>, string[]> = {
-  // 12 แห่ง (ส่วนกลาง 2 แห่ง + สจก. พื้นที่ 1-10)
+  // 10 แห่ง (สจก. พื้นที่ 1-10)
   bangkok_central: [
-    'สำนักบริหารแรงงานต่างด้าว (ส่วนกลาง)',
-    'กองทะเบียนจัดหางานกลางและคุ้มครองคนหางาน',
     'สำนักงานจัดหางานกรุงเทพมหานครพื้นที่ 1',
     'สำนักงานจัดหางานกรุงเทพมหานครพื้นที่ 2',
     'สำนักงานจัดหางานกรุงเทพมหานครพื้นที่ 3',
@@ -162,10 +160,6 @@ function buildSearchAlias(name: string, regionLabel: string): string {
     if (numMatch) {
       aliases.push(`กทม ${numMatch[1]}`, `กทม.${numMatch[1]}`, `สจก ${numMatch[1]}`, `สจก.${numMatch[1]}`);
     }
-  } else if (name.includes('สำนักบริหารแรงงานต่างด้าว')) {
-    aliases.push('สบต', 'ส่วนกลาง');
-  } else if (name.includes('กองทะเบียนจัดหางานกลาง')) {
-    aliases.push('กทจ', 'ส่วนกลาง');
   } else {
     const shortProvince = name.replace('สำนักงานจัดหางานจังหวัด', '').trim();
     aliases.push(shortProvince, `สจจ.${shortProvince}`, `สจจ ${shortProvince}`);
@@ -200,7 +194,7 @@ export function getSavedCurrentOffice(): string {
   } catch {
     // ignore storage errors
   }
-  return ALL_88_EMPLOYMENT_OFFICES[2]?.name || 'สำนักงานจัดหางานกรุงเทพมหานครพื้นที่ 1';
+  return ALL_88_EMPLOYMENT_OFFICES[0]?.name || 'สำนักงานจัดหางานกรุงเทพมหานครพื้นที่ 1';
 }
 
 export function saveCurrentOffice(officeName: string): void {
@@ -213,7 +207,7 @@ export function saveCurrentOffice(officeName: string): void {
 
 export function getOfficeRegionLabel(officeName: string): string {
   const found = ALL_88_EMPLOYMENT_OFFICES.find((o) => o.name === officeName);
-  return found ? found.regionLabel : 'กทม. / ส่วนกลาง';
+  return found ? found.regionLabel : 'กรุงเทพมหานคร';
 }
 
 /**

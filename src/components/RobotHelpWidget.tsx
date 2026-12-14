@@ -58,10 +58,6 @@ interface RobotHelpWidgetProps {
 
 interface SubmittedReceipt {
   requestId: string;
-  employmentOffice: string;
-  workerId13: string;
-  details: string;
-  firestoreSaved: boolean;
   sheetSaved: boolean;
   sheetError?: string;
 }
@@ -120,6 +116,7 @@ export const RobotHelpWidget: React.FC<RobotHelpWidgetProps> = ({ onNotify, acce
   const [formError, setFormError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submittedReceipt, setSubmittedReceipt] = useState<SubmittedReceipt | null>(null);
+  const [formResetKey, setFormResetKey] = useState(0);
 
   const dragStartXRef = useRef<number | null>(null);
   const didMoveRef = useRef(false);
@@ -370,8 +367,10 @@ export const RobotHelpWidget: React.FC<RobotHelpWidgetProps> = ({ onNotify, acce
     setDetails('');
     setReporterName('');
     setReporterPhone('');
+    setOfficeSearch('');
     setFormError(null);
     setSubmittedReceipt(null);
+    setFormResetKey((k) => k + 1);
     setActiveTab('form');
   };
 
@@ -529,27 +528,22 @@ export const RobotHelpWidget: React.FC<RobotHelpWidgetProps> = ({ onNotify, acce
       };
       setTrackedTickets((prev) => [localTracked, ...prev.filter((t) => t.requestId !== sanitized.requestId)]);
 
-      // ล้างช่องกรอกเดิมทั้งหมดทันทีหลังส่งสำเร็จ เพื่อให้พร้อมสำหรับแจ้งเรื่องใหม่ได้ทันที
+      // ล้างช่องกรอกเดิมและรีเซ็ต DOM ฟอร์มทั้งหมดทันทีหลังส่งสำเร็จ (ล้างประวัติการพิมพ์/Undo ในเบราว์เซอร์)
       setWorkerIdDigits('');
       setDetails('');
       setReporterName('');
       setReporterPhone('');
+      setOfficeSearch('');
+      setIsOfficePickerOpen(false);
+      setFormResetKey((k) => k + 1);
 
       setSubmittedReceipt({
         requestId: sanitized.requestId,
-        employmentOffice: sanitized.employmentOffice,
-        workerId13: sanitized.workerId13,
-        details: sanitized.details,
-        firestoreSaved,
         sheetSaved: scriptRes.sheetSaved,
         sheetError: scriptRes.sheetSaved ? undefined : scriptRes.message,
       });
 
-      onNotify?.(
-        scriptRes.sheetSaved
-          ? `ส่งเรื่องแจ้งแก้ไขข้อมูลเรียบร้อยแล้ว (บันทึกลง Google Sheet แท็บ "แจ้งแก้ไขข้อมูล" + กล่องแอดมินแล้ว)`
-          : `ส่งเรื่องแจ้งแก้ไขเข้ากล่องข้อความแอดมินแล้ว (รหัส ${sanitized.requestId}) — Google Sheet รอ Deploy Apps Script เวอร์ชันใหม่`
-      );
+      onNotify?.(`ส่งเรื่องแจ้งแก้ไขข้อมูลเรียบร้อยแล้ว (รหัส ${sanitized.requestId})`);
     } catch (err: any) {
       setFormError(err?.message || 'เกิดข้อผิดพลาด กรุณาตรวจสอบข้อมูลและลองใหม่อีกครั้ง');
     } finally {
@@ -688,7 +682,7 @@ export const RobotHelpWidget: React.FC<RobotHelpWidgetProps> = ({ onNotify, acce
                     แจ้งข้อมูลที่บันทึกผิด &amp; ติดตามสถานะ
                   </h2>
                   <p className="text-[11px] font-bold text-black/80 truncate">
-                    JEABNAKUB · ส่งตรงกล่องข้อความแอดมิน + Google Sheet
+                    JEABNAKUB · แจ้งข้อมูลที่บันทึกผิดและติดตามสถานะ
                   </p>
                 </div>
               </div>
@@ -1003,24 +997,19 @@ export const RobotHelpWidget: React.FC<RobotHelpWidgetProps> = ({ onNotify, acce
                       </button>
                     </div>
 
-                    <div className="pt-2 border-t border-black/20 text-xs font-bold text-slate-900 space-y-1">
+                    <div className="pt-2 border-t border-black/20 text-xs font-bold text-emerald-950 space-y-1">
                       <div>
-                        {submittedReceipt.firestoreSaved
-                          ? '✓ บันทึกเข้ากล่องงานแอดมิน (Real-time) และเปิดติดตามสถานะอัตโนมัติแล้ว'
-                          : '• กล่องงานแอดมิน: บันทึกไม่สำเร็จ'}
+                        เมื่อแอดมินดำเนินการแก้ไขเสร็จ หุ่นยนต์ JEABNAKUB จะแจ้งเตือนให้ทราบทันทีครับ
                       </div>
-                      <div>
-                        {submittedReceipt.sheetSaved
-                          ? '✓ บันทึกข้อมูล (รวมชื่อและเบอร์โทรผู้แจ้ง) ลงแท็บ "แจ้งแก้ไขข้อมูล" ใน Google Sheet เรียบร้อยแล้ว'
-                          : `• Google Sheet: ยังไม่เข้าชีต (${submittedReceipt.sheetError || 'กรุณา Deploy Apps Script v2.2 เป็นเวอร์ชันใหม่'})`}
-                      </div>
-                      <div className="text-[11px] text-emerald-950 pt-0.5">
-                        ซ่อนชื่อและเบอร์โทรผู้แจ้งจากหน้าติดตามสถานะเพื่อความเป็นส่วนตัว · เมื่อแอดมินแก้ไขเสร็จหุ่นยนต์จะแจ้งเตือนทันที
-                      </div>
+                      {!submittedReceipt.sheetSaved && (
+                        <div className="text-amber-900">
+                          หมายเหตุ: {submittedReceipt.sheetError || 'ยังไม่ได้เชื่อม Google Sheet เวอร์ชันล่าสุด'}
+                        </div>
+                      )}
                     </div>
                   </div>
 
-                  {/* Primary Action Bar — แจ้งปัญหาใหม่ได้ทันทีโดยไม่ต้องเลื่อนหา */}
+                  {/* Primary Action Bar — แจ้งปัญหาใหม่ได้ทันที */}
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <button
                       type="button"
@@ -1051,30 +1040,15 @@ export const RobotHelpWidget: React.FC<RobotHelpWidgetProps> = ({ onNotify, acce
                       </button>
                     </div>
                   </div>
-
-                  {/* Summary of submitted info (ไม่แสดงชื่อและเบอร์โทรผู้แจ้งเพื่อความเป็นส่วนตัว) */}
-                  <div className="border-2 border-black rounded-xl p-3.5 bg-[#FFFDF7] text-xs space-y-1.5">
-                    <div className="flex justify-between gap-2">
-                      <span className="font-bold text-slate-600 shrink-0">สำนักงานจัดหางาน:</span>
-                      <span className="font-black text-black text-right">{submittedReceipt.employmentOffice}</span>
-                    </div>
-                    <div className="flex justify-between gap-2">
-                      <span className="font-bold text-slate-600 shrink-0">เลขประจำตัวแรงงาน:</span>
-                      <span className="font-mono font-black text-black tabular-nums">
-                        {formatWorkerId13Display(submittedReceipt.workerId13)}
-                      </span>
-                    </div>
-                    <div className="pt-1.5 border-t border-black/15">
-                      <span className="font-bold text-slate-600 block mb-0.5">รายละเอียดที่แจ้งแก้ไข:</span>
-                      <p className="font-bold text-black whitespace-pre-wrap leading-relaxed">
-                        {submittedReceipt.details}
-                      </p>
-                    </div>
-                  </div>
                 </div>
               ) : (
                 /* =================== TAB 1: CORRECTION FORM =================== */
-                <form onSubmit={handleSubmit} className="space-y-4">
+                <form
+                  key={formResetKey}
+                  onSubmit={handleSubmit}
+                  autoComplete="off"
+                  className="space-y-4"
+                >
                   {formError && (
                     <div className="bg-[#FEE2E2] border-2 border-black rounded-xl p-3 flex items-start gap-2 text-xs font-black text-red-900">
                       <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-700" />
@@ -1120,6 +1094,7 @@ export const RobotHelpWidget: React.FC<RobotHelpWidgetProps> = ({ onNotify, acce
                           <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                           <input
                             type="text"
+                            autoComplete="off"
                             value={officeSearch}
                             onChange={(e) => setOfficeSearch(e.target.value)}
                             placeholder="ค้นหาสำนักงาน (เช่น ชลบุรี, กทม 1, สจก 6, เชียงใหม่)..."
@@ -1208,8 +1183,10 @@ export const RobotHelpWidget: React.FC<RobotHelpWidgetProps> = ({ onNotify, acce
                     </div>
                     <input
                       id="corr-worker-id"
+                      name={`corr-worker-id-${formResetKey}`}
                       type="text"
                       inputMode="numeric"
+                      autoComplete="off"
                       value={formatWorkerId13Display(workerIdDigits)}
                       onChange={(e) => {
                         const digits = e.target.value.replace(/\D/g, '').slice(0, 13);
@@ -1241,8 +1218,10 @@ export const RobotHelpWidget: React.FC<RobotHelpWidgetProps> = ({ onNotify, acce
                     </div>
                     <textarea
                       id="corr-details"
+                      name={`corr-details-${formResetKey}`}
                       rows={3}
                       maxLength={1500}
+                      autoComplete="off"
                       value={details}
                       onChange={(e) => {
                         setDetails(e.target.value);
@@ -1273,8 +1252,10 @@ export const RobotHelpWidget: React.FC<RobotHelpWidgetProps> = ({ onNotify, acce
                         </label>
                         <input
                           id="corr-reporter-name"
+                          name={`corr-reporter-name-${formResetKey}`}
                           type="text"
                           maxLength={120}
+                          autoComplete="off"
                           value={reporterName}
                           onChange={(e) => {
                             setReporterName(e.target.value);
@@ -1293,8 +1274,10 @@ export const RobotHelpWidget: React.FC<RobotHelpWidgetProps> = ({ onNotify, acce
                         </label>
                         <input
                           id="corr-reporter-phone"
+                          name={`corr-reporter-phone-${formResetKey}`}
                           type="tel"
                           maxLength={25}
+                          autoComplete="off"
                           value={reporterPhone}
                           onChange={(e) => {
                             setReporterPhone(formatThaiPhoneInput(e.target.value));
