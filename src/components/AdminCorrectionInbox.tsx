@@ -401,7 +401,7 @@ export const AdminCorrectionInbox: React.FC<AdminCorrectionInboxProps> = ({
               </div>
             </div>
           ) : (
-            <div className="space-y-2.5 max-h-80 overflow-y-auto pr-0.5">
+            <div className="space-y-2.5 max-h-[480px] overflow-y-auto pr-0.5">
               {filteredItems.map((item) => {
                 const isResolved = item.status === 'resolved';
                 const isBusy = busyId === item.requestId;

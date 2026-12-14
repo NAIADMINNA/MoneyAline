@@ -284,9 +284,6 @@ const book = String(r.receiptBook || '').trim();
                 </h3>
               </div>
             </div>
-            <p className="text-xs text-neutral-900 font-bold leading-relaxed pt-1">
-              เลือกสำนักงานจัดหางานที่ต้องการส่งออกข้อมูล โครงสร้างตารางอ้างอิงตรงตามฐานข้อมูลหลัก Google Sheet พร้อมแปลงวันที่ชำระเงินเป็น <strong className="bg-white px-1.5 py-0.2 border border-black font-black">พ.ศ.</strong> และเข้ารหัส UTF-8 BOM สำหรับเปิดใน Microsoft Excel ได้อย่างถูกต้อง
-            </p>
           </div>
 
           {/* Controls: Office Searchable Combobox & Export Button */}

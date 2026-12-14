@@ -27,7 +27,8 @@ import {
   Save,
   Monitor,
   Clock,
-  Search
+  Search,
+  PlayCircle
 } from 'lucide-react';
 import { User, onAuthStateChanged } from 'firebase/auth';
 import { auth } from '../firebase';
@@ -86,6 +87,7 @@ import {
   OFFICER_POSITIONS_EVENT,
 } from '../utils/officerPositionConfig';
 import { AdminCorrectionInbox } from './AdminCorrectionInbox';
+import { VideoTutorialModal } from './VideoTutorialModal';
 
 interface GoogleSheetsBarProps {
   user: User | null;
@@ -145,6 +147,8 @@ export const GoogleSheetsBar: React.FC<GoogleSheetsBarProps> = ({
     if (open && onOpenWebhookModal) onOpenWebhookModal();
     setInternalShowWebhookModal(open);
   };
+
+  const [showVideoTutorial, setShowVideoTutorial] = useState(false);
 
   const [inputUrl, setInputUrl] = useState('');
   const [copiedCode, setCopiedCode] = useState(false);
@@ -1148,28 +1152,40 @@ function doPost(e) {
       </div>
     )}
 
-      {/* Webhook Configuration Modal */}
+      {/* Webhook Configuration Full-Screen Developer Workspace */}
       {showWebhookModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs animate-in fade-in duration-150">
-          <div className="bg-[#FFFDF7] rounded-2xl max-w-2xl w-full p-6 shadow-[10px_10px_0px_0px_#000000] border-3 border-black max-h-[90vh] overflow-y-auto">
-            <div className="flex items-center justify-between pb-3 border-b-2 border-black">
-              <div className="flex items-center gap-2 text-black font-black text-base">
-                <div className="w-8 h-8 rounded-lg bg-[#E9D5FF] border-2 border-black flex items-center justify-center shadow-[2px_2px_0px_0px_#000000]">
-                  <Globe className="w-4 h-4 text-black" />
+        <div className="fixed inset-0 z-50 bg-[#FFFDF7] flex flex-col animate-in fade-in duration-150">
+          {/* Sticky Top Bar */}
+          <div className="shrink-0 bg-[#FFFDF7] border-b-3 border-black px-4 sm:px-6 lg:px-8 py-3.5 shadow-[0_4px_0_0_#000000]">
+            <div className="max-w-[1440px] mx-auto w-full flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 text-black font-black text-base sm:text-lg min-w-0">
+                <div className="w-9 h-9 rounded-lg bg-[#E9D5FF] border-2 border-black flex items-center justify-center shadow-[2px_2px_0px_0px_#000000] shrink-0">
+                  <Globe className="w-5 h-5 text-black" />
                 </div>
-                <span>ตั้งค่าให้ผู้ใช้ทุกคนบันทึกได้ทันที โดยไม่ต้องล็อกอิน Google</span>
+                <div className="min-w-0">
+                  <div className="truncate">ผู้พัฒนาระบบ — ตั้งค่าและการจัดการระบบ</div>
+                  <div className="text-[11px] font-bold text-slate-700 truncate">
+                    ตั้งค่าให้ผู้ใช้ทุกคนบันทึกได้ทันที โดยไม่ต้องล็อกอิน Google · กล่องงานแอดมิน · คู่มือวิดีโอ
+                  </div>
+                </div>
               </div>
               <button
                 type="button"
                 onClick={() => setShowWebhookModal(false)}
-                className="text-black bg-white hover:bg-[#FF6B6B] border-2 border-black p-1 rounded-lg shadow-[2px_2px_0px_0px_#000000] transition cursor-pointer"
+                className="inline-flex items-center gap-1.5 text-black bg-white hover:bg-[#FF6B6B] border-2 border-black px-3 py-1.5 rounded-lg text-xs font-black shadow-[2px_2px_0px_0px_#000000] transition cursor-pointer shrink-0"
               >
-                <X className="w-5 h-5" />
+                <X className="w-4 h-4" />
+                <span>กลับหน้าหลัก</span>
               </button>
             </div>
+          </div>
+
+          {/* Full-Screen Scrollable Content */}
+          <div className="flex-1 overflow-y-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-6">
+            <div className="max-w-[1440px] mx-auto w-full">
 
             {/* Auto-Sync Quota-Safe Status inside Webhook Management */}
-            <div className="mt-4 bg-[#D1FAE5] border-2 border-black rounded-xl p-3 flex flex-wrap items-center justify-between gap-3 shadow-[4px_4px_0px_0px_#000000]">
+            <div className="bg-[#D1FAE5] border-2 border-black rounded-xl p-3 flex flex-wrap items-center justify-between gap-3 shadow-[4px_4px_0px_0px_#000000]">
               <div className="flex items-center gap-2.5">
                 <span className="relative flex h-3 w-3">
                   <span className={`animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-500 opacity-75 ${isAutoSyncing ? 'duration-500' : 'duration-1000'}`}></span>
@@ -1191,6 +1207,34 @@ function doPost(e) {
                 <div>รอบถัดไปใน: <strong className="text-black font-black bg-white px-1.5 py-0.5 rounded border border-black">{syncCountdown} วิ</strong></div>
                 {lastSyncTime && <div className="text-[10px] text-slate-800 font-mono mt-0.5">อัปเดตล่าสุด {lastSyncTime} น.</div>}
               </div>
+            </div>
+
+            {/* คู่มือวิดีโอการใช้งาน (เฉพาะในส่วนผู้พัฒนาระบบก่อน) */}
+            <div className="mt-4 bg-[#FEF9C3] border-2 border-black rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3 shadow-[4px_4px_0px_0px_#000000]">
+              <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                <div className="w-9 h-9 rounded-lg bg-[#FFE500] border-2 border-black flex items-center justify-center shrink-0 shadow-[2px_2px_0px_0px_#000000]">
+                  <PlayCircle className="w-5 h-5 text-black" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-xs font-black text-black flex items-center gap-1.5 flex-wrap">
+                    <span>วิดีโอคู่มือตัวอย่างการใช้งานระบบ (HD 720p + เสียงบรรยายไทย)</span>
+                    <span className="text-[10px] bg-black text-[#FFE500] px-2 py-0.5 rounded font-black">
+                      ผู้พัฒนาระบบเท่านั้น
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-slate-900 font-bold mt-0.5 leading-relaxed">
+                    ครบ 3 ตอน (14 ฉาก): บันทึกเงินหลักประกัน · แจ้งแก้ไขและติดตามสถานะผ่าน JEABNAKUB · แอดมินส่งหมายเหตุและปิดงาน พร้อมปุ่มดาวน์โหลดเป็นไฟล์วิดีโอ (.webm)
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowVideoTutorial(true)}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#FFE500] hover:bg-[#facc15] border-2 border-black text-black text-xs font-black shadow-[3px_3px_0px_0px_#000000] hover:-translate-x-0.5 hover:-translate-y-0.5 active:translate-x-0.5 active:translate-y-0.5 active:shadow-none transition-all cursor-pointer shrink-0"
+              >
+                <PlayCircle className="w-4 h-4" />
+                <span>คู่มือวิดีโอการใช้งาน</span>
+              </button>
             </div>
 
             {/* กล่องรายการแจ้งข้อมูลที่บันทึกผิดแบบ Real-time (JEABNAKUB Admin Inbox) */}
@@ -2149,8 +2193,12 @@ function doPost(e) {
                 </div>
               )}
             </div>
+            </div>
+          </div>
 
-            <div className="mt-5 flex items-center justify-between pt-3 border-t-2 border-black">
+          {/* Sticky Bottom Action Bar */}
+          <div className="shrink-0 bg-[#FFFDF7] border-t-3 border-black px-4 sm:px-6 lg:px-8 py-3.5">
+            <div className="max-w-[1440px] mx-auto w-full flex items-center justify-between gap-3">
               <div>
                 {webhookUrl && (
                   <button
@@ -2169,18 +2217,18 @@ function doPost(e) {
                   </button>
                 )}
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2.5">
                 <button
                   type="button"
                   onClick={() => setShowWebhookModal(false)}
-                  className="px-3.5 py-1.5 rounded-lg border-2 border-black bg-white hover:bg-slate-100 text-black text-xs font-black shadow-[2px_2px_0px_0px_#000000] transition cursor-pointer"
+                  className="px-4 py-2 rounded-lg border-2 border-black bg-white hover:bg-slate-100 text-black text-xs font-black shadow-[2px_2px_0px_0px_#000000] transition cursor-pointer"
                 >
                   ปิด
                 </button>
                 <button
                   type="button"
                   onClick={handleSaveWebhook}
-                  className="px-4 py-1.5 rounded-lg bg-[#FFE500] hover:bg-[#facc15] border-2 border-black text-black text-xs font-black shadow-[3px_3px_0px_0px_#000000] hover:-translate-x-0.5 hover:-translate-y-0.5 active:translate-x-0.5 active:translate-y-0.5 active:shadow-none transition-all cursor-pointer"
+                  className="px-5 py-2 rounded-lg bg-[#FFE500] hover:bg-[#facc15] border-2 border-black text-black text-xs font-black shadow-[3px_3px_0px_0px_#000000] hover:-translate-x-0.5 hover:-translate-y-0.5 active:translate-x-0.5 active:translate-y-0.5 active:shadow-none transition-all cursor-pointer"
                 >
                   บันทึกการตั้งค่า
                 </button>
@@ -2241,6 +2289,12 @@ function doPost(e) {
           </div>
         </div>
       )}
+
+      <VideoTutorialModal
+        isOpen={showVideoTutorial}
+        onClose={() => setShowVideoTutorial(false)}
+        onNotify={onNotify}
+      />
 
     </div>
   );

@@ -191,36 +191,53 @@ export async function reportClientPresence(
 export function startClientPresenceHeartbeat(
   getSyncState: () => { positionsCount: number; syncedPositionsAtMs: number }
 ): () => void {
+  let isUnloading = false;
+
   const sendNow = () => {
+    if (isUnloading) return;
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
     const { positionsCount, syncedPositionsAtMs } = getSyncState();
     reportClientPresence(positionsCount, syncedPositionsAtMs).catch(() => {});
   };
 
   // Initial heartbeat after brief delay so initial officer_positions snapshot can populate syncedPositionsAtMs
-  const initialTimer = setTimeout(sendNow, 1800);
+  const initialTimer = setTimeout(sendNow, 2500);
 
   const intervalId = setInterval(() => {
-    if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+    if (!isUnloading && (typeof document === 'undefined' || document.visibilityState === 'visible')) {
       sendNow();
     }
   }, HEARTBEAT_INTERVAL_MS);
 
   const handleVisibilityChange = () => {
-    if (document.visibilityState === 'visible' && Date.now() - lastWriteAtMs > 30000) {
+    if (!isUnloading && document.visibilityState === 'visible' && Date.now() - lastWriteAtMs > 30000) {
       sendNow();
     }
+  };
+
+  const handlePageHide = () => {
+    isUnloading = true;
   };
 
   if (typeof document !== 'undefined') {
     document.addEventListener('visibilitychange', handleVisibilityChange);
   }
+  if (typeof window !== 'undefined') {
+    window.addEventListener('pagehide', handlePageHide);
+    window.addEventListener('beforeunload', handlePageHide);
+  }
 
   return () => {
+    isUnloading = true;
     clearTimeout(initialTimer);
     clearInterval(intervalId);
     if (typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
+    }
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('pagehide', handlePageHide);
+      window.removeEventListener('beforeunload', handlePageHide);
     }
   };
 }
