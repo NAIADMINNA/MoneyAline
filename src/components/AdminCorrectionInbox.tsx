@@ -243,6 +243,12 @@ export const AdminCorrectionInbox: React.FC<AdminCorrectionInboxProps> = ({
             ? `เปลี่ยนสถานะเรื่อง ${item.requestId} เป็น "แก้ไขแล้ว" (แจ้งเตือนผู้แจ้ง + อัปเดต Google Sheet เรียบร้อย)`
             : `เปลี่ยนสถานะเรื่อง ${item.requestId} เป็น "แก้ไขแล้ว" (ส่งแจ้งเตือนถึงผู้แจ้งแบบ Real-time เรียบร้อย)`
         );
+      } else if (noteToSave.trim()) {
+        onNotify(
+          sheetRes.sheetUpdated
+            ? `ส่งข้อความ/หมายเหตุเรื่อง ${item.requestId} ถึงผู้แจ้งแบบ Real-time และอัปเดต Google Sheet แล้ว`
+            : `ส่งข้อความ/หมายเหตุเรื่อง ${item.requestId} ถึงผู้แจ้งแบบ Real-time เรียบร้อยแล้ว`
+        );
       } else {
         onNotify(
           sheetRes.sheetUpdated
@@ -496,7 +502,7 @@ export const AdminCorrectionInbox: React.FC<AdminCorrectionInboxProps> = ({
                       {item.details}
                     </div>
 
-                    {/* Admin Note + Explicit Status Selector (รอดำเนินการ / แก้ไขแล้ว) */}
+                    {/* Admin Note + Explicit Status Selector (แจ้งหมายเหตุ-รอดำเนินการ / แก้ไขแล้ว) */}
                     <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pt-0.5">
                       <input
                         type="text"
@@ -505,7 +511,7 @@ export const AdminCorrectionInbox: React.FC<AdminCorrectionInboxProps> = ({
                         onChange={(e) =>
                           setNoteDrafts((prev) => ({ ...prev, [item.requestId]: e.target.value }))
                         }
-                        placeholder="หมายเหตุแอดมิน (เช่น แก้ไขในชีตแถวที่ 42 แล้ว)..."
+                        placeholder="พิมพ์ข้อความ/หมายเหตุถึงผู้แจ้ง (เช่น ขอเลขคำขอเพิ่มเติม หรือแก้ไขแถวที่ 42 แล้ว)..."
                         className="flex-1 px-2.5 py-1.5 text-[11px] font-bold text-black bg-white border border-black rounded-lg focus:outline-hidden"
                       />
                       <div className="inline-flex items-center gap-1.5 shrink-0">
@@ -513,14 +519,15 @@ export const AdminCorrectionInbox: React.FC<AdminCorrectionInboxProps> = ({
                           type="button"
                           disabled={isBusy}
                           onClick={() => handleSetStatus(item, 'pending')}
+                          title="บันทึกข้อความ/หมายเหตุถึงผู้แจ้งทันที โดยคงสถานะเป็น รอดำเนินการ"
                           className={`inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg border-2 border-black text-[11px] font-black transition disabled:opacity-50 cursor-pointer whitespace-nowrap ${
                             !isResolved
-                              ? 'bg-[#FDE68A] text-black shadow-[2px_2px_0px_0px_#000000]'
+                              ? 'bg-[#FDE68A] hover:bg-[#FCD34D] text-black shadow-[2px_2px_0px_0px_#000000]'
                               : 'bg-white hover:bg-[#FEF3C7] text-slate-700'
                           }`}
                         >
                           <Clock className="w-3.5 h-3.5" />
-                          <span>รอดำเนินการ</span>
+                          <span>{draftNote.trim() ? 'ส่งหมายเหตุ (รอดำเนินการ)' : 'รอดำเนินการ'}</span>
                         </button>
                         <button
                           type="button"

@@ -164,6 +164,8 @@ export const RobotHelpWidget: React.FC<RobotHelpWidgetProps> = ({ onNotify, acce
           let changed = false;
           let newlyResolvedNote = '';
           let newlyResolvedId = '';
+          let newAdminMessageNote = '';
+          let newAdminMessageId = '';
 
           const next = prev.map((ticket) => {
             if (ticket.requestId !== remoteStatus.requestId) return ticket;
@@ -178,20 +180,28 @@ export const RobotHelpWidget: React.FC<RobotHelpWidgetProps> = ({ onNotify, acce
 
             changed = true;
             const becameResolved = ticket.status !== 'resolved' && remoteStatus.status === 'resolved';
+            const receivedNewPendingNote =
+              remoteStatus.status === 'pending' &&
+              noteChanged &&
+              remoteStatus.adminNote.trim().length > 0;
+
             if (becameResolved) {
               newlyResolvedId = ticket.requestId;
               newlyResolvedNote = remoteStatus.adminNote;
+            } else if (receivedNewPendingNote) {
+              newAdminMessageId = ticket.requestId;
+              newAdminMessageNote = remoteStatus.adminNote;
             }
+
+            const shouldFlagUnread = becameResolved || receivedNewPendingNote;
 
             return {
               ...ticket,
               status: remoteStatus.status,
               adminNote: remoteStatus.adminNote,
               updatedAtMs: remoteStatus.updatedAtMs || ticket.updatedAtMs,
-              hasUnreadResolution: becameResolved
+              hasUnreadResolution: shouldFlagUnread
                 ? !isViewingStatusTabRef.current
-                : remoteStatus.status === 'pending'
-                ? false
                 : ticket.hasUnreadResolution,
             };
           });
@@ -201,6 +211,10 @@ export const RobotHelpWidget: React.FC<RobotHelpWidgetProps> = ({ onNotify, acce
               `แอดมินแก้ไขข้อมูลเรื่อง ${newlyResolvedId} เรียบร้อยแล้ว${
                 newlyResolvedNote ? ` (${newlyResolvedNote})` : ''
               }`
+            );
+          } else if (newAdminMessageId) {
+            onNotifyRef.current?.(
+              `แอดมินส่งข้อความถึงเรื่อง ${newAdminMessageId}: "${newAdminMessageNote}"`
             );
           }
 
@@ -608,7 +622,7 @@ export const RobotHelpWidget: React.FC<RobotHelpWidgetProps> = ({ onNotify, acce
                 {ticketCounts.unreadResolved > 0 ? (
                   <>
                     <Bell className="w-3 h-3 stroke-[2.5]" />
-                    <span>แก้ไขแล้ว {ticketCounts.unreadResolved} เรื่อง!</span>
+                    <span>แอดมินตอบกลับ {ticketCounts.unreadResolved} เรื่อง!</span>
                   </>
                 ) : (
                   <span>แจ้งแก้ไขข้อมูล</span>
@@ -645,7 +659,7 @@ export const RobotHelpWidget: React.FC<RobotHelpWidgetProps> = ({ onNotify, acce
               </div>
               <div className="text-[11px] font-bold text-black/80 leading-tight whitespace-nowrap tabular-nums">
                 {ticketCounts.unreadResolved > 0
-                  ? 'คลิกดูผลการแก้ไข'
+                  ? 'คลิกดูข้อความ/ผลการแก้ไข'
                   : ticketCounts.pending > 0
                   ? `รอดำเนินการ ${ticketCounts.pending} เรื่อง`
                   : 'แจ้งข้อมูลที่บันทึกผิด'}
@@ -939,18 +953,34 @@ export const RobotHelpWidget: React.FC<RobotHelpWidgetProps> = ({ onNotify, acce
                               {ticket.details}
                             </p>
 
-                            {isResolved && (
-                              <div className="bg-[#D1FAE5] border border-black rounded-lg p-2.5 text-xs space-y-0.5">
-                                <div className="font-black text-emerald-950 flex items-center justify-between gap-2 flex-wrap">
-                                  <span>ผลการดำเนินการจากแอดมิน</span>
+                            {(isResolved || Boolean(ticket.adminNote.trim())) && (
+                              <div
+                                className={`border border-black rounded-lg p-2.5 text-xs space-y-0.5 ${
+                                  isResolved ? 'bg-[#D1FAE5]' : 'bg-[#FEF3C7]'
+                                }`}
+                              >
+                                <div
+                                  className={`font-black flex items-center justify-between gap-2 flex-wrap ${
+                                    isResolved ? 'text-emerald-950' : 'text-amber-950'
+                                  }`}
+                                >
+                                  <span>
+                                    {isResolved
+                                      ? 'ผลการดำเนินการจากแอดมิน'
+                                      : 'ข้อความ / หมายเหตุจากแอดมิน'}
+                                  </span>
                                   {ticket.updatedAtMs > 0 && (
-                                    <span className="text-[10px] font-mono font-bold text-emerald-900 tabular-nums">
+                                    <span
+                                      className={`text-[10px] font-mono font-bold tabular-nums ${
+                                        isResolved ? 'text-emerald-900' : 'text-amber-900'
+                                      }`}
+                                    >
                                       อัปเดต {formatShortThaiDateTime(ticket.updatedAtMs)}
                                     </span>
                                   )}
                                 </div>
-                                <div className="font-bold text-black">
-                                  {ticket.adminNote
+                                <div className="font-bold text-black whitespace-pre-wrap">
+                                  {ticket.adminNote.trim()
                                     ? ticket.adminNote
                                     : 'แอดมินดำเนินการแก้ไขข้อมูลให้เรียบร้อยแล้ว'}
                                 </div>
