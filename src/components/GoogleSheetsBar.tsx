@@ -44,7 +44,9 @@ import {
   restructureSheetDataToSingleWorkerRows,
   restructureViaAppsScript,
   appendRecordViaAppsScript,
-  syncOfficerPositionsToSheet
+  syncOfficerPositionsToSheet,
+  checkAppsScriptHealth,
+  AppsScriptHealthResult
 } from '../services/googleSheets';
 import {
   saveOfficerPositionsToFirestore,
@@ -147,6 +149,8 @@ export const GoogleSheetsBar: React.FC<GoogleSheetsBarProps> = ({
   const [inputUrl, setInputUrl] = useState('');
   const [copiedCode, setCopiedCode] = useState(false);
   const [webhookUrl, setWebhookState] = useState<string | null>(() => getAppsScriptUrl());
+  const [isCheckingWebhook, setIsCheckingWebhook] = useState(false);
+  const [webhookHealth, setWebhookHealth] = useState<AppsScriptHealthResult | null>(null);
 
   // Request number configuration state
   const [reqConfig, setReqConfig] = useState<RequestNumberConfig>(() => getRequestNumberConfig());
@@ -467,12 +471,20 @@ function getPositionsList_(ss) {
 
 function doGet(e) {
   try {
-    var ss = SpreadsheetApp.getActiveSpreadsheet();
     var action = (e && e.parameter && e.parameter.action) ? e.parameter.action : '';
+    if (action === 'ping') {
+      return ContentService.createTextOutput(JSON.stringify({
+        status: "success",
+        version: "v2.2-batch",
+        supportsCorrections: true
+      })).setMimeType(ContentService.MimeType.JSON);
+    }
+
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
     var positions = getPositionsList_(ss);
 
     if (action === 'get_positions') {
-      return ContentService.createTextOutput(JSON.stringify({ status: "success", positions: positions }))
+      return ContentService.createTextOutput(JSON.stringify({ status: "success", positions: positions, version: "v2.2-batch" }))
         .setMimeType(ContentService.MimeType.JSON);
     }
 
@@ -480,7 +492,7 @@ function doGet(e) {
     var data = sheet.getDataRange().getDisplayValues();
     // ตัดแถวหัวตารางออก
     var rows = data.length > 1 ? data.slice(1) : [];
-    return ContentService.createTextOutput(JSON.stringify({ status: "success", values: rows, positions: positions }))
+    return ContentService.createTextOutput(JSON.stringify({ status: "success", values: rows, positions: positions, version: "v2.2-batch" }))
       .setMimeType(ContentService.MimeType.JSON);
   } catch (err) {
     return ContentService.createTextOutput(JSON.stringify({ status: "error", message: err.toString() }))
@@ -534,23 +546,41 @@ function doPost(e) {
         corrSheet.getRange(1, 1, 1, corrHeaders.length).setValues([corrHeaders]);
       }
 
+      // ป้องกันการบันทึกซ้ำตามรหัสเรื่องในคอลัมน์ C
+      var incomingReqId = String(data.requestId || '').trim();
+      if (incomingReqId && corrSheet.getLastRow() > 1) {
+        var existingIds = corrSheet.getRange(2, 3, corrSheet.getLastRow() - 1, 1).getDisplayValues();
+        for (var ex = 0; ex < existingIds.length; ex++) {
+          if (String(existingIds[ex][0] || '').trim() === incomingReqId) {
+            return ContentService.createTextOutput(JSON.stringify({
+              status: "success",
+              correctionSaved: true,
+              duplicateSkipped: true,
+              row: ex + 2,
+              version: "v2.2-batch"
+            })).setMimeType(ContentService.MimeType.JSON);
+          }
+        }
+      }
+
       var nowStr = Utilities.formatDate(new Date(), 'Asia/Bangkok', 'dd/MM/yyyy HH:mm:ss');
       var nextRow = corrSheet.getLastRow() + 1;
       var workerIdText = String(data.workerId13 || '').replace(/\\D/g, '').slice(0, 13);
       var phoneText = String(data.reporterPhone || '').trim();
+      var initStatusLabel = data.status === 'resolved' ? 'แก้ไขแล้ว' : 'รอดำเนินการ';
       var corrRow = [
         nextRow - 1,
         nowStr,
-        String(data.requestId || ''),
+        incomingReqId,
         String(data.employmentOffice || ''),
         String(data.region || ''),
         "'" + workerIdText,
         String(data.details || ''),
         String(data.reporterName || ''),
         "'" + phoneText,
-        'รอดำเนินการ',
-        '',
-        ''
+        initStatusLabel,
+        String(data.adminNote || ''),
+        data.status === 'resolved' ? nowStr : ''
       ];
       corrSheet.getRange(nextRow, 1, 1, corrRow.length).setValues([corrRow]);
       SpreadsheetApp.flush();
@@ -772,6 +802,19 @@ function doPost(e) {
   };
 
   const [isTestingWebhook, setIsTestingWebhook] = useState(false);
+
+  const handleCheckWebhookHealth = async () => {
+    const targetUrl = (inputUrl || '').trim() || webhookUrl || '';
+    setIsCheckingWebhook(true);
+    setWebhookHealth(null);
+    try {
+      const result = await checkAppsScriptHealth(targetUrl);
+      setWebhookHealth(result);
+      onNotify(result.message);
+    } finally {
+      setIsCheckingWebhook(false);
+    }
+  };
 
   const handleTestTwoWorkersWebhook = async () => {
     const targetUrl = (inputUrl || '').trim() || webhookUrl;
@@ -1155,6 +1198,7 @@ function doPost(e) {
               <AdminCorrectionInbox
                 isAdminSignedIn={Boolean(firebaseUser)}
                 isModalOpen={Boolean(showWebhookModal)}
+                accessToken={accessToken}
                 onAdminSignIn={async () => {
                   await handleFirebaseAdminSignIn();
                 }}
@@ -1234,21 +1278,51 @@ function doPost(e) {
                       className="mt-1.5 w-full px-3 py-2 bg-white border-2 border-black rounded-lg text-xs font-mono font-bold text-black focus:outline-hidden focus:bg-[#FFFDF7] shadow-[2px_2px_0px_0px_#000000]"
                     />
 
-                    {/* ปุ่มทดสอบส่งแรงงาน 2 คนเพื่อยืนยันระบบ */}
-                    <div className="mt-2.5 pt-2 border-t-2 border-black flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2">
-                      <div className="text-[11px] text-slate-800 font-bold">
-                        <span className="font-black text-black">ทดสอบระบบ:</span> ส่งข้อมูลจำลองแรงงาน 2 คนเพื่อดูผลลัพธ์บน Google Sheet ทันที
+                    {/* ปุ่มตรวจเวอร์ชัน Webhook v2.2 และปุ่มทดสอบส่งแรงงาน 2 คน */}
+                    <div className="mt-2.5 pt-2 border-t-2 border-black space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="text-[11px] text-slate-800 font-bold">
+                          <span className="font-black text-black">ตรวจสอบ &amp; ทดสอบระบบ:</span> เช็กว่า URL นี้ Deploy โค้ด v2.2 สำเร็จแล้วหรือยัง
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={handleCheckWebhookHealth}
+                            disabled={isCheckingWebhook || (!inputUrl.trim() && !webhookUrl)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border-2 border-black bg-[#6EE7B7] hover:bg-[#34D399] text-black text-xs font-black shadow-[2px_2px_0px_0px_#000000] transition disabled:opacity-40 cursor-pointer shrink-0"
+                          >
+                            <RefreshCw className={`w-3.5 h-3.5 ${isCheckingWebhook ? 'animate-spin' : ''}`} />
+                            <span>{isCheckingWebhook ? 'กำลังตรวจสอบ...' : 'เช็กเวอร์ชัน Webhook (v2.2)'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleTestTwoWorkersWebhook}
+                            disabled={isTestingWebhook || (!inputUrl.trim() && !webhookUrl)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border-2 border-black bg-[#E9D5FF] hover:bg-[#D8B4FE] text-black text-xs font-black shadow-[2px_2px_0px_0px_#000000] transition disabled:opacity-40 cursor-pointer shrink-0"
+                            title="ส่งข้อมูลแรงงานทดสอบ 2 คนไปยัง Webhook ทันที เพื่อตรวจดูแถวข้อมูลบน Google Sheet"
+                          >
+                            <RefreshCw className={`w-3.5 h-3.5 ${isTestingWebhook ? 'animate-spin' : ''}`} />
+                            <span>{isTestingWebhook ? 'กำลังส่งข้อมูล...' : 'ทดสอบส่งตัวอย่างแรงงาน 2 คนลง Sheet'}</span>
+                          </button>
+                        </div>
                       </div>
-                      <button
-                        type="button"
-                        onClick={handleTestTwoWorkersWebhook}
-                        disabled={isTestingWebhook || (!inputUrl.trim() && !webhookUrl)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border-2 border-black bg-[#E9D5FF] hover:bg-[#D8B4FE] text-black text-xs font-black shadow-[2px_2px_0px_0px_#000000] transition disabled:opacity-40 cursor-pointer shrink-0"
-                        title="ส่งข้อมูลแรงงานทดสอบ 2 คนไปยัง Webhook ทันที เพื่อตรวจดูแถวข้อมูลบน Google Sheet"
-                      >
-                        <RefreshCw className={`w-3.5 h-3.5 ${isTestingWebhook ? 'animate-spin' : ''}`} />
-                        <span>{isTestingWebhook ? 'กำลังส่งข้อมูล...' : 'ทดสอบส่งตัวอย่างแรงงาน 2 คนลง Sheet'}</span>
-                      </button>
+
+                      {webhookHealth && (
+                        <div
+                          className={`rounded-lg border-2 border-black p-2.5 text-[11px] font-bold leading-relaxed ${
+                            webhookHealth.supportsCorrections
+                              ? 'bg-[#D1FAE5] text-emerald-950'
+                              : 'bg-[#FEE2E2] text-red-950'
+                          }`}
+                        >
+                          <strong className="font-black block">
+                            {webhookHealth.supportsCorrections
+                              ? `✓ พร้อมใช้งาน (${webhookHealth.version})`
+                              : `⚠ ยังไม่ได้ Deploy เวอร์ชันใหม่ (${webhookHealth.version})`}
+                          </strong>
+                          <span>{webhookHealth.message}</span>
+                        </div>
+                      )}
                     </div>
                   </div>
                 </div>

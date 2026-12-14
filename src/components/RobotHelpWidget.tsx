@@ -46,23 +46,24 @@ import {
   subscribeTrackedCorrectionStatus,
 } from '../services/firestoreCorrections';
 import {
+  appendCorrectionToSheetViaOAuth,
   getAppsScriptUrl,
   submitCorrectionViaAppsScript,
 } from '../services/googleSheets';
 
 interface RobotHelpWidgetProps {
   onNotify?: (message: string) => void;
+  accessToken?: string | null;
 }
 
 interface SubmittedReceipt {
   requestId: string;
   employmentOffice: string;
   workerId13: string;
-  reporterName: string;
-  reporterPhone: string;
   details: string;
   firestoreSaved: boolean;
   sheetSaved: boolean;
+  sheetError?: string;
 }
 
 const POSITION_STORAGE_KEY = 'jeabnakub_robot_side';
@@ -79,7 +80,7 @@ function formatShortThaiDateTime(ms: number): string {
   });
 }
 
-export const RobotHelpWidget: React.FC<RobotHelpWidgetProps> = ({ onNotify }) => {
+export const RobotHelpWidget: React.FC<RobotHelpWidgetProps> = ({ onNotify, accessToken }) => {
   const [isOpen, setIsOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<'form' | 'status'>('form');
   const [isActive, setIsActive] = useState(false);
@@ -403,7 +404,6 @@ export const RobotHelpWidget: React.FC<RobotHelpWidgetProps> = ({ onNotify }) =>
           employmentOffice: 'ติดตามจากรหัสเรื่อง (แจ้งจากเครื่องอื่น)',
           workerId13: '',
           details: 'ดึงสถานะผ่านรหัสอ้างอิง (ซ่อนข้อมูลส่วนตัวเพื่อความปลอดภัย)',
-          reporterName: '',
           submittedAtMs: remote.createdAtMs || Date.now(),
           status: remote.status,
           adminNote: remote.adminNote,
@@ -474,11 +474,18 @@ export const RobotHelpWidget: React.FC<RobotHelpWidgetProps> = ({ onNotify }) =>
         sheetSynced: false,
       });
 
-      // Channel 1: Google Apps Script -> แท็บ "แจ้งแก้ไขข้อมูล" ใน Google Sheet
+      // Channel 1: Google Sheet แท็บ "แจ้งแก้ไขข้อมูล" (ลองผ่าน Apps Script Webhook v2.2 ก่อน และสำรองด้วย OAuth หากเชื่อมต่อไว้)
       const webhookUrl = getAppsScriptUrl();
-      const scriptRes = webhookUrl
+      let scriptRes = webhookUrl
         ? await submitCorrectionViaAppsScript(webhookUrl, sanitized)
-        : { ok: false, sheetSaved: false };
+        : { ok: false, sheetSaved: false, message: 'ยังไม่ได้ตั้งค่า Webhook URL' };
+
+      if (!scriptRes.sheetSaved && accessToken) {
+        const oauthRes = await appendCorrectionToSheetViaOAuth(accessToken, sanitized);
+        if (oauthRes.sheetSaved) {
+          scriptRes = oauthRes;
+        }
+      }
 
       // Channel 2: Firebase Firestore -> กล่องข้อความแอดมินแบบ Real-time + Zero-PII Status Mirror
       let firestoreSaved = false;
@@ -499,13 +506,13 @@ export const RobotHelpWidget: React.FC<RobotHelpWidgetProps> = ({ onNotify }) =>
 
       saveCurrentOffice(selectedOffice);
 
+      // เก็บเฉพาะข้อมูลที่จำเป็นในหน้าติดตามสถานะ (ไม่เก็บและไม่แสดงชื่อ-เบอร์โทรผู้แจ้งเพื่อความเป็นส่วนตัว)
       const nowMs = Date.now();
       const localTracked: TrackedCorrectionTicket = {
         requestId: sanitized.requestId,
         employmentOffice: sanitized.employmentOffice,
         workerId13: sanitized.workerId13,
         details: sanitized.details,
-        reporterName: sanitized.reporterName,
         submittedAtMs: nowMs,
         status: 'pending',
         adminNote: '',
@@ -514,21 +521,24 @@ export const RobotHelpWidget: React.FC<RobotHelpWidgetProps> = ({ onNotify }) =>
       };
       setTrackedTickets((prev) => [localTracked, ...prev.filter((t) => t.requestId !== sanitized.requestId)]);
 
+      // ล้างช่องชื่อและเบอร์โทรผู้แจ้งทันทีหลังส่งสำเร็จ เพื่อไม่ให้ค้างหน้าจอบนเครื่องที่ใช้ร่วมกัน
+      setReporterName('');
+      setReporterPhone('');
+
       setSubmittedReceipt({
         requestId: sanitized.requestId,
         employmentOffice: sanitized.employmentOffice,
         workerId13: sanitized.workerId13,
-        reporterName: sanitized.reporterName,
-        reporterPhone: sanitized.reporterPhone,
         details: sanitized.details,
         firestoreSaved,
         sheetSaved: scriptRes.sheetSaved,
+        sheetError: scriptRes.sheetSaved ? undefined : scriptRes.message,
       });
 
       onNotify?.(
         scriptRes.sheetSaved
-          ? `ส่งเรื่องแจ้งแก้ไขข้อมูลเรียบร้อยแล้ว (เข้ากล่องแอดมิน + Google Sheet แล้ว)`
-          : `ส่งเรื่องแจ้งแก้ไขข้อมูลเข้ากล่องข้อความแอดมินเรียบร้อยแล้ว (รหัส ${sanitized.requestId})`
+          ? `ส่งเรื่องแจ้งแก้ไขข้อมูลเรียบร้อยแล้ว (บันทึกลง Google Sheet แท็บ "แจ้งแก้ไขข้อมูล" + กล่องแอดมินแล้ว)`
+          : `ส่งเรื่องแจ้งแก้ไขเข้ากล่องข้อความแอดมินแล้ว (รหัส ${sanitized.requestId}) — Google Sheet รอ Deploy Apps Script เวอร์ชันใหม่`
       );
     } catch (err: any) {
       setFormError(err?.message || 'เกิดข้อผิดพลาด กรุณาตรวจสอบข้อมูลและลองใหม่อีกครั้ง');
@@ -988,16 +998,16 @@ export const RobotHelpWidget: React.FC<RobotHelpWidgetProps> = ({ onNotify }) =>
                       </div>
                       <div>
                         {submittedReceipt.sheetSaved
-                          ? `✓ บันทึกลงแท็บ "แจ้งแก้ไขข้อมูล" ใน Google Sheet เรียบร้อยแล้ว`
-                          : '• Google Sheet: รอแอดมินอัปเดต Apps Script v2.2 (เรื่องถึงหน้าแอดมินแล้ว)'}
+                          ? '✓ บันทึกข้อมูล (รวมชื่อและเบอร์โทรผู้แจ้ง) ลงแท็บ "แจ้งแก้ไขข้อมูล" ใน Google Sheet เรียบร้อยแล้ว'
+                          : `• Google Sheet: ยังไม่เข้าชีต (${submittedReceipt.sheetError || 'กรุณา Deploy Apps Script v2.2 เป็นเวอร์ชันใหม่'})`}
                       </div>
                       <div className="text-[11px] text-emerald-950 pt-0.5">
-                        เมื่อแอดมินกดแก้ไขเสร็จ หุ่นยนต์ JEABNAKUB บนหน้าจอนี้จะแจ้งเตือนให้ทราบทันทีครับ
+                        ซ่อนชื่อและเบอร์โทรผู้แจ้งจากหน้าติดตามสถานะเพื่อความเป็นส่วนตัว · เมื่อแอดมินแก้ไขเสร็จหุ่นยนต์จะแจ้งเตือนทันที
                       </div>
                     </div>
                   </div>
 
-                  {/* Summary of submitted info */}
+                  {/* Summary of submitted info (ไม่แสดงชื่อและเบอร์โทรผู้แจ้งเพื่อความเป็นส่วนตัว) */}
                   <div className="border-2 border-black rounded-xl p-3.5 bg-[#FFFDF7] text-xs space-y-1.5">
                     <div className="flex justify-between gap-2">
                       <span className="font-bold text-slate-600 shrink-0">สำนักงานจัดหางาน:</span>
@@ -1007,12 +1017,6 @@ export const RobotHelpWidget: React.FC<RobotHelpWidgetProps> = ({ onNotify }) =>
                       <span className="font-bold text-slate-600 shrink-0">เลขประจำตัวแรงงาน:</span>
                       <span className="font-mono font-black text-black tabular-nums">
                         {formatWorkerId13Display(submittedReceipt.workerId13)}
-                      </span>
-                    </div>
-                    <div className="flex justify-between gap-2">
-                      <span className="font-bold text-slate-600 shrink-0">ผู้แจ้ง / เบอร์โทร:</span>
-                      <span className="font-black text-black text-right tabular-nums">
-                        {submittedReceipt.reporterName} · {submittedReceipt.reporterPhone}
                       </span>
                     </div>
                     <div className="pt-1.5 border-t border-black/15">

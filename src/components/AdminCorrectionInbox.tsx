@@ -13,6 +13,8 @@ import {
   Check,
   ShieldCheck,
   X,
+  FileSpreadsheet,
+  Loader2,
 } from 'lucide-react';
 import {
   CorrectionRequestRecord,
@@ -21,14 +23,18 @@ import {
   deleteCorrectionRequest,
 } from '../services/firestoreCorrections';
 import {
+  appendCorrectionToSheetViaOAuth,
   getAppsScriptUrl,
+  submitCorrectionViaAppsScript,
   updateCorrectionStatusViaAppsScript,
+  updateCorrectionStatusViaOAuth,
 } from '../services/googleSheets';
 import { formatWorkerId13Display } from '../data/employmentOffices';
 
 interface AdminCorrectionInboxProps {
   isAdminSignedIn: boolean;
   isModalOpen: boolean;
+  accessToken?: string | null;
   onAdminSignIn: () => Promise<void>;
   onNotify: (message: string) => void;
 }
@@ -47,6 +53,7 @@ function formatDateTimeThai(ms: number): string {
 export const AdminCorrectionInbox: React.FC<AdminCorrectionInboxProps> = ({
   isAdminSignedIn,
   isModalOpen,
+  accessToken,
   onAdminSignIn,
   onNotify,
 }) => {
@@ -57,6 +64,8 @@ export const AdminCorrectionInbox: React.FC<AdminCorrectionInboxProps> = ({
   const [searchTerm, setSearchTerm] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
   const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
+  const [syncedIds, setSyncedIds] = useState<Record<string, boolean>>({});
+  const [isBulkSyncing, setIsBulkSyncing] = useState(false);
 
   useEffect(() => {
     if (!isModalOpen || !isAdminSignedIn) {
@@ -110,6 +119,95 @@ export const AdminCorrectionInbox: React.FC<AdminCorrectionInboxProps> = ({
     });
   }, [items, statusFilter, searchTerm]);
 
+  const pushSingleItemToSheet = async (item: CorrectionRequestRecord): Promise<{ ok: boolean; message?: string }> => {
+    const payload = {
+      requestId: item.requestId,
+      employmentOffice: item.employmentOffice,
+      region: item.region,
+      workerId13: item.workerId13,
+      details: item.details,
+      reporterName: item.reporterName,
+      reporterPhone: item.reporterPhone,
+      status: item.status,
+      adminNote: item.adminNote,
+    };
+
+    const webhookUrl = getAppsScriptUrl();
+    if (webhookUrl) {
+      const scriptRes = await submitCorrectionViaAppsScript(webhookUrl, payload);
+      if (scriptRes.sheetSaved) {
+        return { ok: true };
+      }
+      if (!accessToken) {
+        return { ok: false, message: scriptRes.message };
+      }
+    }
+
+    if (accessToken) {
+      const oauthRes = await appendCorrectionToSheetViaOAuth(accessToken, payload);
+      if (oauthRes.sheetSaved) {
+        return { ok: true };
+      }
+      return { ok: false, message: oauthRes.message };
+    }
+
+    return { ok: false, message: 'กรุณา Deploy Apps Script v2.2 หรือเชื่อมต่อ Google Sheets ก่อนส่งข้อมูล' };
+  };
+
+  const handleSyncItemToSheet = async (item: CorrectionRequestRecord) => {
+    setBusyId(item.requestId);
+    setErrorMsg(null);
+    try {
+      const res = await pushSingleItemToSheet(item);
+      if (res.ok) {
+        setSyncedIds((prev) => ({ ...prev, [item.requestId]: true }));
+        onNotify(`ส่งเรื่อง ${item.requestId} ลงแท็บ "แจ้งแก้ไขข้อมูล" ใน Google Sheet เรียบร้อยแล้ว`);
+      } else {
+        setErrorMsg(res.message || 'ส่งลง Google Sheet ไม่สำเร็จ');
+      }
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'ส่งลง Google Sheet ไม่สำเร็จ');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const unsyncedItems = useMemo(
+    () => items.filter((item) => !item.sheetSynced && !syncedIds[item.requestId]),
+    [items, syncedIds]
+  );
+
+  const handleSyncAllToSheet = async () => {
+    if (unsyncedItems.length === 0) {
+      onNotify('รายการแจ้งแก้ไขทั้งหมดถูกส่งลง Google Sheet ครบแล้ว');
+      return;
+    }
+    setIsBulkSyncing(true);
+    setErrorMsg(null);
+    let successCount = 0;
+    let lastErr = '';
+    try {
+      for (const item of unsyncedItems) {
+        const res = await pushSingleItemToSheet(item);
+        if (res.ok) {
+          successCount++;
+          setSyncedIds((prev) => ({ ...prev, [item.requestId]: true }));
+        } else {
+          lastErr = res.message || 'ไม่สามารถส่งเข้า Google Sheet ได้';
+          break;
+        }
+      }
+      if (successCount > 0) {
+        onNotify(`ส่งรายการแจ้งแก้ไขลงแท็บ "แจ้งแก้ไขข้อมูล" ใน Google Sheet สำเร็จ ${successCount} รายการ`);
+      }
+      if (lastErr) {
+        setErrorMsg(lastErr);
+      }
+    } finally {
+      setIsBulkSyncing(false);
+    }
+  };
+
   const handleToggleStatus = async (item: CorrectionRequestRecord) => {
     const nextStatus = item.status === 'resolved' ? 'pending' : 'resolved';
     const noteToSave =
@@ -119,15 +217,26 @@ export const AdminCorrectionInbox: React.FC<AdminCorrectionInboxProps> = ({
     try {
       await updateCorrectionRequestStatus(item.requestId, nextStatus, noteToSave);
 
-      // ซิงค์สถานะกลับลงแท็บ "แจ้งแก้ไขข้อมูล" ใน Google Sheet อัตโนมัติ (ข้อ 3)
+      // ซิงค์สถานะกลับลงแท็บ "แจ้งแก้ไขข้อมูล" ใน Google Sheet อัตโนมัติ (Apps Script v2.2 + OAuth Fallback)
       const webhookUrl = getAppsScriptUrl();
-      const sheetRes = webhookUrl
+      let sheetRes = webhookUrl
         ? await updateCorrectionStatusViaAppsScript(webhookUrl, {
             requestId: item.requestId,
             status: nextStatus,
             adminNote: noteToSave,
           })
         : { ok: false, sheetUpdated: false };
+
+      if (!sheetRes.sheetUpdated && accessToken) {
+        const oauthUpd = await updateCorrectionStatusViaOAuth(accessToken, {
+          requestId: item.requestId,
+          status: nextStatus,
+          adminNote: noteToSave,
+        });
+        if (oauthUpd.sheetUpdated) {
+          sheetRes = oauthUpd;
+        }
+      }
 
       if (nextStatus === 'resolved') {
         onNotify(
@@ -175,8 +284,26 @@ export const AdminCorrectionInbox: React.FC<AdminCorrectionInboxProps> = ({
           <span>กล่องรายการแจ้งข้อมูลที่บันทึกผิด (JEABNAKUB Real-time)</span>
         </div>
 
-        <div className="text-[11px] font-black text-slate-800 tabular-nums">
-          รอดำเนินการ {counts.pending} · แก้ไขแล้ว {counts.resolved} · ทั้งหมด {counts.all}
+        <div className="flex items-center gap-2 flex-wrap">
+          <div className="text-[11px] font-black text-slate-800 tabular-nums">
+            รอดำเนินการ {counts.pending} · แก้ไขแล้ว {counts.resolved} · ทั้งหมด {counts.all}
+          </div>
+          {isAdminSignedIn && unsyncedItems.length > 0 && (
+            <button
+              type="button"
+              disabled={isBulkSyncing}
+              onClick={handleSyncAllToSheet}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border-2 border-black bg-[#6EE7B7] hover:bg-[#34D399] disabled:opacity-50 text-black text-[11px] font-black shadow-[2px_2px_0px_0px_#000000] cursor-pointer whitespace-nowrap"
+              title="ส่งรายการแจ้งแก้ไขที่ยังไม่ได้บันทึกลงแท็บ แจ้งแก้ไขข้อมูล ใน Google Sheet"
+            >
+              {isBulkSyncing ? (
+                <Loader2 className="w-3 h-3 animate-spin" />
+              ) : (
+                <FileSpreadsheet className="w-3 h-3" />
+              )}
+              <span>ส่งลง Sheet ({unsyncedItems.length})</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -296,7 +423,25 @@ export const AdminCorrectionInbox: React.FC<AdminCorrectionInboxProps> = ({
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-1.5 shrink-0">
+                      <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+                        {item.sheetSynced || syncedIds[item.requestId] ? (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-black px-1.5 py-0.5 rounded border border-emerald-700 bg-emerald-50 text-emerald-900">
+                            <FileSpreadsheet className="w-3 h-3" />
+                            <span>เข้า Sheet แล้ว</span>
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={isBusy || isBulkSyncing}
+                            onClick={() => handleSyncItemToSheet(item)}
+                            title="ส่งรายการนี้ลงแท็บ แจ้งแก้ไขข้อมูล ใน Google Sheet"
+                            className="inline-flex items-center gap-1 text-[10px] font-black px-2 py-0.5 rounded border border-black bg-[#BFDBFE] hover:bg-[#93C5FD] text-black disabled:opacity-50 cursor-pointer"
+                          >
+                            <FileSpreadsheet className="w-3 h-3" />
+                            <span>ส่งลง Sheet</span>
+                          </button>
+                        )}
+
                         <span
                           className={`inline-flex items-center gap-1 text-[11px] font-black px-2 py-0.5 rounded-md border border-black ${
                             isResolved

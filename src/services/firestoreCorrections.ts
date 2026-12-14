@@ -57,7 +57,6 @@ export interface TrackedCorrectionTicket {
   employmentOffice: string;
   workerId13: string;
   details: string;
-  reporterName: string;
   submittedAtMs: number;
   status: CorrectionStatus;
   adminNote: string;
@@ -389,7 +388,18 @@ export function getMyTrackedCorrections(): TrackedCorrectionTicket[] {
     if (!Array.isArray(parsed)) return [];
     return parsed
       .filter((item) => item && typeof item.requestId === 'string' && isValidCorrectionRequestId(item.requestId))
-      .slice(0, MAX_LOCAL_TRACKED_TICKETS);
+      .slice(0, MAX_LOCAL_TRACKED_TICKETS)
+      .map((item) => ({
+        requestId: String(item.requestId),
+        employmentOffice: String(item.employmentOffice || ''),
+        workerId13: String(item.workerId13 || ''),
+        details: String(item.details || ''),
+        submittedAtMs: Number(item.submittedAtMs || 0),
+        status: item.status === 'resolved' ? 'resolved' : 'pending',
+        adminNote: String(item.adminNote || ''),
+        updatedAtMs: Number(item.updatedAtMs || 0),
+        hasUnreadResolution: Boolean(item.hasUnreadResolution),
+      }));
   } catch {
     return [];
   }
@@ -397,10 +407,18 @@ export function getMyTrackedCorrections(): TrackedCorrectionTicket[] {
 
 export function saveMyTrackedCorrections(list: TrackedCorrectionTicket[]): void {
   try {
-    localStorage.setItem(
-      TRACKED_CORRECTIONS_STORAGE_KEY,
-      JSON.stringify(list.slice(0, MAX_LOCAL_TRACKED_TICKETS))
-    );
+    const sanitized = list.slice(0, MAX_LOCAL_TRACKED_TICKETS).map((item) => ({
+      requestId: item.requestId,
+      employmentOffice: item.employmentOffice,
+      workerId13: item.workerId13,
+      details: item.details,
+      submittedAtMs: item.submittedAtMs,
+      status: item.status,
+      adminNote: item.adminNote,
+      updatedAtMs: item.updatedAtMs,
+      hasUnreadResolution: Boolean(item.hasUnreadResolution),
+    }));
+    localStorage.setItem(TRACKED_CORRECTIONS_STORAGE_KEY, JSON.stringify(sanitized));
   } catch {
     // ignore storage quota errors
   }

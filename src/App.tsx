@@ -1018,7 +1018,7 @@ export default function App() {
       <OfflineIndicator />
 
       {/* Robot Notification Mascot */}
-      <RobotHelpWidget onNotify={showToast} />
+      <RobotHelpWidget onNotify={showToast} accessToken={accessToken} />
 
       {/* Webhook Admin Password Modal */}
       <WebhookPasswordModal

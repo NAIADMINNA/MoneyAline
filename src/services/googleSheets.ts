@@ -1158,6 +1158,23 @@ export async function fetchOfficerPositionsFromSheet(
   return null;
 }
 
+export const CORRECTIONS_SHEET_NAME = 'แจ้งแก้ไขข้อมูล';
+
+export const CORRECTIONS_SHEET_HEADERS = [
+  'ลำดับ',
+  'วัน-เวลาที่แจ้ง',
+  'รหัสเรื่อง',
+  'สำนักงานจัดหางาน',
+  'ภูมิภาค',
+  'เลขประจำตัวแรงงาน (13 หลัก)',
+  'รายละเอียดที่ต้องการแก้ไข',
+  'ชื่อผู้แจ้ง',
+  'เบอร์โทรศัพท์ผู้แจ้ง',
+  'สถานะ',
+  'หมายเหตุแอดมิน',
+  'วัน-เวลาที่อัปเดตสถานะ',
+];
+
 export interface CorrectionAppsScriptPayload {
   requestId: string;
   employmentOffice: string;
@@ -1166,16 +1183,96 @@ export interface CorrectionAppsScriptPayload {
   details: string;
   reporterName: string;
   reporterPhone: string;
+  status?: 'pending' | 'resolved';
+  adminNote?: string;
 }
 
 export interface CorrectionAppsScriptResult {
   ok: boolean;
   sheetSaved: boolean;
+  duplicateSkipped?: boolean;
   message?: string;
 }
 
+export interface AppsScriptHealthResult {
+  ok: boolean;
+  supportsCorrections: boolean;
+  version: string;
+  message: string;
+}
+
 /**
- * ส่งคำร้องแจ้งแก้ไขข้อมูลไปยัง Google Apps Script Webhook (v2.1+)
+ * ตรวจสอบว่า Webhook URL ที่ใช้งานอยู่ได้ Deploy โค้ด Apps Script v2.2 จริงแล้วหรือยัง
+ */
+export async function checkAppsScriptHealth(scriptUrl: string): Promise<AppsScriptHealthResult> {
+  if (!scriptUrl || !scriptUrl.trim()) {
+    return {
+      ok: false,
+      supportsCorrections: false,
+      version: 'none',
+      message: 'ยังไม่ได้ระบุ Webhook URL',
+    };
+  }
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 14000);
+  try {
+    const separator = scriptUrl.includes('?') ? '&' : '?';
+    const res = await fetch(`${scriptUrl.trim()}${separator}action=ping`, {
+      method: 'GET',
+      mode: 'cors',
+      redirect: 'follow',
+      signal: controller.signal,
+    });
+
+    const text = await res.text();
+    let json: any = null;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      json = null;
+    }
+
+    if (json && json.status === 'success' && (json.supportsCorrections || String(json.version || '').includes('v2.2'))) {
+      return {
+        ok: true,
+        supportsCorrections: true,
+        version: String(json.version || 'v2.2-batch'),
+        message: 'เชื่อมต่อ Apps Script v2.2 สำเร็จ พร้อมสร้างและบันทึกแท็บ "แจ้งแก้ไขข้อมูล" อัตโนมัติแล้ว',
+      };
+    }
+
+    if (text.includes('doGet') || text.includes('<!DOCTYPE html>')) {
+      return {
+        ok: false,
+        supportsCorrections: false,
+        version: 'v1-old',
+        message:
+          'URL นี้ยังรันโค้ดเวอร์ชันเก่าอยู่! กรุณาไปที่ Apps Script > ทำให้ใช้งานได้ (Deploy) > จัดการการทำให้ใช้งานได้ > รูปดินสอ > ช่องเวอร์ชันเลือก "เวอร์ชันใหม่" แล้วกด Deploy (หรือหากกดสร้าง Deployment ใหม่ ให้นำ URL ใหม่มาวางในช่องด้านบนแล้วกดบันทึก)',
+      };
+    }
+
+    return {
+      ok: false,
+      supportsCorrections: false,
+      version: String(json?.version || 'old'),
+      message:
+        'Webhook ตอบกลับได้แต่ยังเป็นเวอร์ชันเก่า (ยังไม่รองรับแท็บ "แจ้งแก้ไขข้อมูล") กรุณาวางโค้ด v2.2 แล้วกด Deploy > จัดการการทำให้ใช้งานได้ > เลือก "เวอร์ชันใหม่"',
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      supportsCorrections: false,
+      version: 'error',
+      message: `เชื่อมต่อ Webhook ไม่สำเร็จ: ${err?.message || 'ตรวจสอบสิทธิ์การเข้าถึงเป็น "ทุกคน (Anyone)"'}`,
+    };
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+/**
+ * ส่งคำร้องแจ้งแก้ไขข้อมูลไปยัง Google Apps Script Webhook (v2.2)
  * เพื่อบันทึกลงแท็บ "แจ้งแก้ไขข้อมูล" ใน Google Sheet
  */
 export async function submitCorrectionViaAppsScript(
@@ -1195,6 +1292,8 @@ export async function submitCorrectionViaAppsScript(
     details: payload.details,
     reporterName: payload.reporterName,
     reporterPhone: payload.reporterPhone,
+    status: payload.status || 'pending',
+    adminNote: payload.adminNote || '',
   });
 
   for (let attempt = 1; attempt <= 2; attempt++) {
@@ -1226,6 +1325,7 @@ export async function submitCorrectionViaAppsScript(
         return {
           ok: true,
           sheetSaved: true,
+          duplicateSkipped: Boolean(json.duplicateSkipped),
           message: json.message,
         };
       }
@@ -1233,7 +1333,9 @@ export async function submitCorrectionViaAppsScript(
       return {
         ok: false,
         sheetSaved: false,
-        message: json?.message || 'Apps Script ยังเป็นเวอร์ชันเดิม (ยังไม่ได้เปิดรับฟอร์มแจ้งแก้ไข)',
+        message:
+          json?.message ||
+          'Webhook URL ยังรันโค้ดเวอร์ชันเก่า (ต้อง Deploy > จัดการการทำให้ใช้งานได้ > เลือก "เวอร์ชันใหม่")',
       };
     } catch (err: any) {
       if (attempt === 2) {
@@ -1250,6 +1352,149 @@ export async function submitCorrectionViaAppsScript(
   }
 
   return { ok: false, sheetSaved: false };
+}
+
+/**
+ * ตรวจสอบว่าแท็บ "แจ้งแก้ไขข้อมูล" มีอยู่ในสเปรดชีตหรือไม่ หากไม่มีจะสร้างให้อัตโนมัติ (OAuth)
+ */
+async function ensureCorrectionsSheetExists(
+  accessToken: string,
+  spreadsheetId: string = SPREADSHEET_ID
+): Promise<boolean> {
+  const metaRes = await fetchWithRetry(
+    `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}?fields=sheets.properties.title`,
+    {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    }
+  );
+  if (!metaRes.ok) {
+    if (metaRes.status === 401) clearExpiredToken();
+    return false;
+  }
+  const meta = await metaRes.json();
+  const sheets: Array<{ properties?: { title?: string } }> = meta.sheets || [];
+  const exists = sheets.some((s) => s.properties?.title === CORRECTIONS_SHEET_NAME);
+  if (exists) return true;
+
+  const createRes = await fetchWithRetry(
+    `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}:batchUpdate`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        requests: [
+          {
+            addSheet: {
+              properties: { title: CORRECTIONS_SHEET_NAME },
+            },
+          },
+        ],
+      }),
+    }
+  );
+  return createRes.ok;
+}
+
+/**
+ * บันทึกรายการแจ้งแก้ไขลงแท็บ "แจ้งแก้ไขข้อมูล" โดยตรงผ่าน Google Sheets API v4 (กรณีเชื่อมต่อ Google OAuth)
+ * - สร้างแท็บ "แจ้งแก้ไขข้อมูล" และหัวตาราง 12 คอลัมน์อัตโนมัติ
+ * - ป้องกันข้อมูลซ้ำด้วยรหัสเรื่อง (requestId ในคอลัมน์ C)
+ */
+export async function appendCorrectionToSheetViaOAuth(
+  accessToken: string,
+  payload: CorrectionAppsScriptPayload,
+  spreadsheetId: string = SPREADSHEET_ID
+): Promise<CorrectionAppsScriptResult> {
+  if (!accessToken) {
+    return { ok: false, sheetSaved: false, message: 'ยังไม่ได้เชื่อมต่อบัญชี Google Sheets' };
+  }
+  try {
+    const ready = await ensureCorrectionsSheetExists(accessToken, spreadsheetId);
+    if (!ready) {
+      return { ok: false, sheetSaved: false, message: 'ไม่สามารถสร้างหรือเข้าถึงแท็บ "แจ้งแก้ไขข้อมูล" ได้' };
+    }
+
+    const quotedSheet = escapeSheetTitle(CORRECTIONS_SHEET_NAME);
+    const readRes = await fetchWithRetry(
+      `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(`${quotedSheet}!A1:C`)}`,
+      { headers: { Authorization: `Bearer ${accessToken}` } }
+    );
+    const existingRows: any[][] = readRes.ok ? ((await readRes.json()).values || []) : [];
+
+    // เขียนหัวตารางแถว 1 หากยังว่าง
+    if (existingRows.length === 0) {
+      await fetchWithRetry(
+        `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(`${quotedSheet}!A1:L1`)}?valueInputOption=USER_ENTERED`,
+        {
+          method: 'PUT',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ values: [CORRECTIONS_SHEET_HEADERS] }),
+        }
+      );
+    } else {
+      // กันซ้ำตามรหัสเรื่องในคอลัมน์ C
+      const alreadyExists = existingRows.some(
+        (r, idx) => idx > 0 && String(r?.[2] || '').trim() === payload.requestId
+      );
+      if (alreadyExists) {
+        return { ok: true, sheetSaved: true, duplicateSkipped: true };
+      }
+    }
+
+    const nowStr = formatToBuddhistDateTime(new Date());
+    const cleanWorkerId = String(payload.workerId13 || '').replace(/\D/g, '').slice(0, 13);
+    const statusLabel = payload.status === 'resolved' ? 'แก้ไขแล้ว' : 'รอดำเนินการ';
+    const row = [
+      '=ROW()-1',
+      nowStr,
+      payload.requestId,
+      payload.employmentOffice,
+      payload.region,
+      `'${cleanWorkerId}`,
+      payload.details,
+      payload.reporterName,
+      `'${String(payload.reporterPhone || '').trim()}`,
+      statusLabel,
+      payload.adminNote || '',
+      payload.status === 'resolved' ? nowStr : '',
+    ];
+
+    const appendRes = await fetchWithRetry(
+      `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(`${quotedSheet}!A:L`)}:append?valueInputOption=USER_ENTERED`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ values: [row] }),
+      }
+    );
+
+    if (!appendRes.ok) {
+      if (appendRes.status === 401) clearExpiredToken();
+      const errData = await appendRes.json().catch(() => ({}));
+      return {
+        ok: false,
+        sheetSaved: false,
+        message: errData.error?.message || `HTTP ${appendRes.status}`,
+      };
+    }
+
+    return { ok: true, sheetSaved: true };
+  } catch (err: any) {
+    return {
+      ok: false,
+      sheetSaved: false,
+      message: err?.message || 'บันทึกลง Google Sheet ผ่าน OAuth ไม่สำเร็จ',
+    };
+  }
 }
 
 export interface UpdateCorrectionSheetStatusPayload {
@@ -1317,6 +1562,59 @@ export async function updateCorrectionStatusViaAppsScript(
     return { ok: false, sheetUpdated: false, message: err?.message || 'เชื่อมต่อ Webhook ไม่สำเร็จ' };
   } finally {
     clearTimeout(timeoutId);
+  }
+}
+
+/**
+ * อัปเดตสถานะและหมายเหตุแอดมินในแท็บ "แจ้งแก้ไขข้อมูล" ผ่าน Google Sheets API v4 (OAuth Fallback)
+ */
+export async function updateCorrectionStatusViaOAuth(
+  accessToken: string,
+  payload: UpdateCorrectionSheetStatusPayload,
+  spreadsheetId: string = SPREADSHEET_ID
+): Promise<UpdateCorrectionSheetStatusResult> {
+  if (!accessToken) {
+    return { ok: false, sheetUpdated: false };
+  }
+  try {
+    const quotedSheet = escapeSheetTitle(CORRECTIONS_SHEET_NAME);
+    const colCRes = await fetchWithRetry(
+      `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(`${quotedSheet}!C1:C`)}`,
+      { headers: { Authorization: `Bearer ${accessToken}` } }
+    );
+    if (!colCRes.ok) {
+      return { ok: false, sheetUpdated: false };
+    }
+    const rows: any[][] = (await colCRes.json()).values || [];
+    let foundRowNumber = -1;
+    for (let i = 1; i < rows.length; i++) {
+      if (String(rows[i]?.[0] || '').trim() === payload.requestId) {
+        foundRowNumber = i + 1;
+        break;
+      }
+    }
+    if (foundRowNumber === -1) {
+      return { ok: false, sheetUpdated: false, message: 'ไม่พบรหัสเรื่องในแท็บแจ้งแก้ไขข้อมูล' };
+    }
+
+    const statusLabel = payload.status === 'resolved' ? 'แก้ไขแล้ว' : 'รอดำเนินการ';
+    const updTimeStr = formatToBuddhistDateTime(new Date());
+    const updRes = await fetchWithRetry(
+      `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(`${quotedSheet}!J${foundRowNumber}:L${foundRowNumber}`)}?valueInputOption=USER_ENTERED`,
+      {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          values: [[statusLabel, String(payload.adminNote || '').trim(), updTimeStr]],
+        }),
+      }
+    );
+    return { ok: updRes.ok, sheetUpdated: updRes.ok };
+  } catch {
+    return { ok: false, sheetUpdated: false };
   }
 }
 
