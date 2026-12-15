@@ -64,16 +64,18 @@ function isPendingLocalRecord(record: DepositRecord): boolean {
   return !record.syncedToSheet && !String(record.id || '').startsWith('sheet-rec-');
 }
 
-function getRecordMatchKey(record: DepositRecord): string {
-  const req = (record.requestNumber || '').trim();
+function getReceiptEmployerKey(record: DepositRecord): string {
+  const book = (record.receiptBook || '').trim();
   const receipt = (record.receiptNumber || '').trim();
   const employer = (record.employerName || '').trim();
-  return `${req}||${receipt}||${employer}`;
+  const office = (record.employmentOffice || '').trim();
+  return `${book}||${receipt}||${employer}||${office}`;
 }
 
 /**
  * รวมข้อมูลที่ดึงมาจาก Google Sheet เข้ากับรายการในเครื่องที่ยังค้างส่ง (Auto-Retry Queue)
- * เพื่อรับประกันว่ารายการที่ยังส่งไม่สำเร็จจะไม่มีวันถูกเขียนทับหายไประหว่างการรีเฟรชชีต
+ * รองรับกรณี 1 นายจ้างมีแรงงานหลายคนและหลายเลขคำขอในใบเสร็จเดียวกัน
+ * เพื่อรับประกันว่ารายการที่ยังส่งไม่ครบจะไม่มีวันถูกเขียนทับหายไประหว่างการรีเฟรชชีต
  */
 function mergePulledWithPendingLocal(
   prev: DepositRecord[],
@@ -84,25 +86,44 @@ function mergePulledWithPendingLocal(
     return pulled;
   }
 
-  const pulledByKey = new Map<string, DepositRecord>();
+  // นับจำนวนแรงงานทั้งหมดที่อยู่บนชีตแล้วสำหรับแต่ละ (เล่มที่ + เลขที่ใบเสร็จ + นายจ้าง + สำนักงาน)
+  const pulledWorkersByReceipt = new Map<string, number>();
+  const pulledWorkerIdsByReceipt = new Map<string, Set<string>>();
   for (const p of pulled) {
-    pulledByKey.set(getRecordMatchKey(p), p);
+    const rk = getReceiptEmployerKey(p);
+    const wCount = p.workers?.length || p.alienCount || 1;
+    pulledWorkersByReceipt.set(rk, (pulledWorkersByReceipt.get(rk) || 0) + wCount);
+    if (!pulledWorkerIdsByReceipt.has(rk)) pulledWorkerIdsByReceipt.set(rk, new Set());
+    const idSet = pulledWorkerIdsByReceipt.get(rk)!;
+    (p.workers || []).forEach((w) => {
+      const cleanId = String(w.idCardNumber || '').replace(/\D/g, '');
+      if (cleanId) idSet.add(cleanId);
+    });
   }
 
   const stillPending = pendingLocals.filter((local) => {
-    const match = pulledByKey.get(getRecordMatchKey(local));
-    if (!match) return true;
+    const rk = getReceiptEmployerKey(local);
     const localWorkers = local.workers?.length || local.alienCount || 1;
-    const pulledWorkers = match.workers?.length || match.alienCount || 1;
-    return pulledWorkers < localWorkers;
+    const pulledCount = pulledWorkersByReceipt.get(rk) || 0;
+    if (pulledCount < localWorkers) return true;
+
+    // ตรวจสอบว่าเลขประจำตัวแรงงานทุกคนที่อยู่ในเครื่องปรากฏบนชีตแล้วจริงหรือไม่
+    const pulledIds = pulledWorkerIdsByReceipt.get(rk);
+    const localIds = (local.workers || [])
+      .map((w) => String(w.idCardNumber || '').replace(/\D/g, ''))
+      .filter(Boolean);
+    if (localIds.length > 0 && pulledIds) {
+      return localIds.some((id) => !pulledIds.has(id));
+    }
+    return false;
   });
 
   if (stillPending.length === 0) {
     return pulled;
   }
 
-  const pendingKeys = new Set(stillPending.map(getRecordMatchKey));
-  const filteredPulled = pulled.filter((p) => !pendingKeys.has(getRecordMatchKey(p)));
+  const pendingReceiptKeys = new Set(stillPending.map(getReceiptEmployerKey));
+  const filteredPulled = pulled.filter((p) => !pendingReceiptKeys.has(getReceiptEmployerKey(p)));
   return [...stillPending, ...filteredPulled];
 }
 
@@ -617,7 +638,10 @@ export default function App() {
       if (isBackground && typeof document !== 'undefined' && document.visibilityState === 'hidden') {
         return;
       }
-      if (isBackground && isMounted) setIsAutoSyncing(true);
+      if (isMounted) {
+        if (isBackground) setIsAutoSyncing(true);
+        else setIsRefreshingSheet(true);
+      }
       try {
         const pulled = await fetchRecordsFromSheet(accessToken);
         if (isMounted && Array.isArray(pulled)) {
@@ -631,6 +655,7 @@ export default function App() {
       } finally {
         if (isMounted) {
           setIsAutoSyncing(false);
+          setIsRefreshingSheet(false);
           setSyncCountdown(AUTO_SYNC_INTERVAL_SEC);
         }
       }
@@ -659,14 +684,14 @@ export default function App() {
     };
   }, [accessToken, activeTab]);
 
-  const handleRefreshSheet = async () => {
+  const handleRefreshSheet = async (silent = false): Promise<DepositRecord[]> => {
     setIsRefreshingSheet(true);
     try {
-      // Step 1: Try fetching directly (Public gviz / OAuth / Apps Script fallback)
+      // Step 1: Try fetching directly (OAuth / Direct Lossless CSV Export / GVIZ / Apps Script fallback)
       let pulled = await fetchRecordsFromSheet(accessToken);
 
-      // Step 2: If no data returned and not logged in, prompt Google Login
-      if (pulled.length === 0 && !accessToken) {
+      // Step 2: If no data returned and not logged in, prompt Google Login (only on manual refresh)
+      if (pulled.length === 0 && !accessToken && !silent) {
         try {
           const result = await googleSignIn(false);
           if (result) {
@@ -679,15 +704,23 @@ export default function App() {
         }
       }
 
-      setRecords(prev => mergePulledWithPendingLocal(prev, pulled));
+      const merged = mergePulledWithPendingLocal(recordsRef.current, pulled);
+      setRecords(merged);
       setLastSyncTime(new Date().toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
-      if (pulled.length > 0) {
-        showToast(`ดึงข้อมูลจาก Google Sheet สำเร็จ: ปรับปรุงตรงกับฐานข้อมูล (${pulled.length} รายการ) เรียบร้อยแล้ว`);
-      } else {
-        showToast('ซิงค์กับ Google Sheet สำเร็จ: ขณะนี้ไม่มีข้อมูลในสเปรดชีต (0 รายการ) ตัวเลขสถิติจึงถูกรีเซ็ตเป็น 0');
+      if (!silent) {
+        if (pulled.length > 0) {
+          const totalWorkersPulled = merged.reduce((sum, r) => sum + (r.workers?.length || r.alienCount || 1), 0);
+          showToast(`ดึงข้อมูลจาก Google Sheet สำเร็จ: ครบ ${totalWorkersPulled.toLocaleString('th-TH')} คน (${merged.length.toLocaleString('th-TH')} คำขอ)`);
+        } else {
+          showToast('ซิงค์กับ Google Sheet สำเร็จ: ขณะนี้ไม่มีข้อมูลในสเปรดชีต (0 รายการ) ตัวเลขสถิติจึงถูกรีเซ็ตเป็น 0');
+        }
       }
+      return merged;
     } catch (err: any) {
-      showToast(`ดึงข้อมูลไม่สำเร็จ: ${err.message || 'โปรดลองใหม่'}`);
+      if (!silent) {
+        showToast(`ดึงข้อมูลไม่สำเร็จ: ${err.message || 'โปรดลองใหม่'}`);
+      }
+      return recordsRef.current;
     } finally {
       setIsRefreshingSheet(false);
     }

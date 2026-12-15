@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 
-export const CURRENT_APP_VERSION = '1.3.0';
-export const CURRENT_BUILD_TIME = '2026-10-20T10:30:00Z';
+export const CURRENT_APP_VERSION = '1.3.1';
+export const CURRENT_BUILD_TIME = '2026-12-15T09:05:00Z';
 
 export interface VersionInfo {
   version: string;

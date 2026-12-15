@@ -29,7 +29,7 @@ interface DepositStatsProps {
   records: DepositRecord[];
   onNotify?: (msg: string) => void;
   accessToken?: string | null;
-  onRefreshFromSheet?: () => Promise<void>;
+  onRefreshFromSheet?: (silent?: boolean) => Promise<DepositRecord[] | void>;
   isRefreshing?: boolean;
   onClearAllRecords?: () => void;
   lastSyncTime?: string;
@@ -146,6 +146,7 @@ const book = String(r.receiptBook || '').trim();
   };
 
   const [exportSuccessMessage, setExportSuccessMessage] = useState<string | null>(null);
+  const [isPreparingExport, setIsPreparingExport] = useState<boolean>(false);
 
   // สลับขอบเขตการแสดงผลสถิติ: 'all' = ภาพรวมทั้งประเทศ, 'selected' = เฉพาะสำนักงานที่เลือก
   const [statsScope, setStatsScope] = useState<'all' | 'selected'>('all');
@@ -237,21 +238,49 @@ const book = String(r.receiptBook || '').trim();
     return Object.entries(nationalityStats).sort(([, a], [, b]) => b - a);
   }, [nationalityStats]);
 
-  // Handle Export CSV (exportDatabaseToCSV automatically increments export counter)
-  const handleExportCSV = () => {
-    if (!selectedOffice) return;
+  // Handle Export CSV: ดึงข้อมูลล่าสุดเต็มฐานข้อมูลจาก Google Sheet ก่อนส่งออกทุกครั้งเพื่อรับประกันว่าได้ครบทุกแถว/ทุกคน
+  const handleExportCSV = async () => {
+    if (!selectedOffice || isPreparingExport) return;
+    setIsPreparingExport(true);
+    try {
+      let sourceRecords = cleanRecords;
+      if (onRefreshFromSheet) {
+        const refreshed = await onRefreshFromSheet(true);
+        if (Array.isArray(refreshed) && refreshed.length > 0) {
+          sourceRecords = refreshed.filter((r) => {
+            if (!r) return false;
+            const req = String(r.requestNumber || '').trim();
+            const emp = String(r.employerName || '').trim();
+            const office = String(r.employmentOffice || '').trim();
+            const date = String(r.paymentDate || '').trim();
+            const book = String(r.receiptBook || '').trim();
+            return !(
+              req.includes('เลขที่คำขอ') ||
+              emp.includes('ชื่อนายจ้าง') ||
+              office.includes('สำนักงานจัดหางานที่รับคำขอ') ||
+              date.includes('วันที่ชำระเงิน') ||
+              book.includes('เล่มที่ใบเสร็จ')
+            );
+          });
+        }
+      }
 
-    const exportedCount = exportDatabaseToCSV(cleanRecords, selectedOffice);
-    const successMsg = exportedCount > 0
-      ? `ส่งออกไฟล์ CSV ฐานข้อมูล (${selectedOffice}) จำนวน ${exportedCount} แถวเรียบร้อยแล้ว`
-      : `ส่งออกไฟล์ตารางฐานข้อมูล CSV (${selectedOffice}) เรียบร้อยแล้ว`;
+      const exportedCount = exportDatabaseToCSV(sourceRecords, selectedOffice);
+      if (onExportSuccess) onExportSuccess();
 
-    setExportSuccessMessage(successMsg);
-    if (onNotify) onNotify(successMsg);
+      const successMsg = exportedCount > 0
+        ? `ส่งออกไฟล์ CSV ฐานข้อมูล (${selectedOffice}) ครบ ${exportedCount.toLocaleString('th-TH')} แถว (แรงงาน) เรียบร้อยแล้ว`
+        : `ส่งออกไฟล์ตารางฐานข้อมูล CSV (${selectedOffice}) เรียบร้อยแล้ว (0 รายการ)`;
 
-    setTimeout(() => {
-      setExportSuccessMessage(null);
-    }, 4500);
+      setExportSuccessMessage(successMsg);
+      if (onNotify) onNotify(successMsg);
+
+      setTimeout(() => {
+        setExportSuccessMessage(null);
+      }, 4500);
+    } finally {
+      setIsPreparingExport(false);
+    }
   };
 
   const selectedOfficeStats = useMemo(() => {
@@ -499,8 +528,8 @@ const book = String(r.receiptBook || '').trim();
               </label>
               <button
                 type="button"
-                onClick={onRefreshFromSheet}
-                disabled={isRefreshing}
+                onClick={() => onRefreshFromSheet?.(false)}
+                disabled={isRefreshing || isPreparingExport}
                 className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-[#60A5FA] hover:bg-[#3B82F6] text-black text-xs font-black rounded-xl border-2 border-black shadow-[3px_3px_0px_0px_#000000] hover:-translate-x-0.5 hover:-translate-y-0.5 hover:shadow-[4px_4px_0px_0px_#000000] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none transition-all cursor-pointer disabled:opacity-50"
                 title="คลิกเพื่อดึงข้อมูลล่าสุดจาก Google Sheet เพื่ออัปเดตสถิติให้ตรงกับฐานข้อมูลจริงทันที"
               >
@@ -509,7 +538,7 @@ const book = String(r.receiptBook || '').trim();
               </button>
             </div>
 
-            {/* Export CSV Button (Always 1 row per worker & always clickable) */}
+            {/* Export CSV Button (Always 1 row per worker & always pulls fresh database first) */}
             <div className="sm:self-end">
               <label className="block text-[11px] font-black text-black mb-1 flex items-center gap-1">
                 <FileSpreadsheet className="w-3.5 h-3.5 text-black stroke-[2.5]" />
@@ -518,12 +547,15 @@ const book = String(r.receiptBook || '').trim();
               <button
                 type="button"
                 onClick={handleExportCSV}
-                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-[#FFE500] hover:bg-[#FDE047] text-black text-xs font-black rounded-xl border-2 border-black shadow-[3px_3px_0px_0px_#000000] hover:-translate-x-0.5 hover:-translate-y-0.5 hover:shadow-[4px_4px_0px_0px_#000000] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none transition-all cursor-pointer"
-                title={`คลิกเพื่อส่งออกข้อมูล ${selectedOffice}`}
+                disabled={isPreparingExport || isRefreshing}
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-[#FFE500] hover:bg-[#FDE047] disabled:opacity-60 text-black text-xs font-black rounded-xl border-2 border-black shadow-[3px_3px_0px_0px_#000000] hover:-translate-x-0.5 hover:-translate-y-0.5 hover:shadow-[4px_4px_0px_0px_#000000] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none transition-all cursor-pointer"
+                title={`คลิกเพื่อดึงข้อมูลล่าสุดและส่งออกข้อมูล ${selectedOffice}`}
               >
-                <Download className="w-4 h-4 text-black stroke-[2.5]" />
+                <Download className={`w-4 h-4 text-black stroke-[2.5] ${isPreparingExport ? 'animate-bounce' : ''}`} />
                 <span>
-                  ส่งออกไฟล์ CSV ({filteredRecordsForExport.length} รายการ)
+                  {isPreparingExport
+                    ? 'กำลังดึงข้อมูลล่าสุด & สร้าง CSV...'
+                    : `ส่งออกไฟล์ CSV (${formatNumber(selectedOfficeStats.workers)} คน / ${formatNumber(filteredRecordsForExport.length)} คำขอ)`}
                 </span>
               </button>
             </div>

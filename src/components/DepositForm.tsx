@@ -718,17 +718,24 @@ export const DepositForm: React.FC<DepositFormProps> = ({
       requestNumber: w.requestNumber?.trim() || reqList[idx] || reqList[0] || formData.requestNumber || '',
     }));
 
+    const finalAlienCount = enrichedWorkers.length > 0 ? enrichedWorkers.length : Math.max(1, Number(formData.alienCount) || 1);
+    const finalRate = Number(formData.ratePerPerson) || 1000;
+    const finalTotalAmount = finalAlienCount * finalRate;
+    const finalThaiBahtText = numberToThaiBahtText(finalTotalAmount);
+
     const newRecord: DepositRecord = {
       ...formData,
+      alienCount: finalAlienCount,
+      ratePerPerson: finalRate,
       alienCategory: normalizeAlienCategory(enrichedWorkers[0]?.category || formData.alienCategory),
       paymentDate: chosenPaymentDate,
       employerType: isCompany ? 'company' : 'individual',
       employerName: determinedName,
       idCardNumber: determinedId,
-      id: 'rec-' + Date.now(),
+      id: `rec-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       createdAt: new Date().toISOString(),
-      totalAmount,
-      thaiBahtText,
+      totalAmount: finalTotalAmount,
+      thaiBahtText: finalThaiBahtText,
       workers: enrichedWorkers,
     };
 

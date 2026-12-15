@@ -568,6 +568,71 @@ export async function batchAppendRecordsToSheet(
 }
 
 /**
+ * Clean RFC 4180 CSV parser supporting quoted commas, escaped quotes (""),
+ * embedded newlines inside cells, CRLF/LF endings, and UTF-8 BOM stripping.
+ */
+export function parseCsvMatrix(csvText: string): string[][] {
+  if (!csvText) return [];
+  const text = csvText.charCodeAt(0) === 0xfeff ? csvText.slice(1) : csvText;
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    const next = text[i + 1];
+
+    if (inQuotes) {
+      if (ch === '"' && next === '"') {
+        cell += '"';
+        i++;
+      } else if (ch === '"') {
+        inQuotes = false;
+      } else {
+        cell += ch;
+      }
+    } else {
+      if (ch === '"') {
+        inQuotes = true;
+      } else if (ch === ',') {
+        row.push(cell);
+        cell = '';
+      } else if (ch === '\r' && next === '\n') {
+        row.push(cell);
+        rows.push(row);
+        row = [];
+        cell = '';
+        i++;
+      } else if (ch === '\n' || ch === '\r') {
+        row.push(cell);
+        rows.push(row);
+        row = [];
+        cell = '';
+      } else {
+        cell += ch;
+      }
+    }
+  }
+
+  if (cell.length > 0 || row.length > 0) {
+    row.push(cell);
+    rows.push(row);
+  }
+
+  return rows;
+}
+
+/**
+ * Strip auto-generated "(คนลำดับที่ X/Y)" suffix from notes so re-exporting CSV never duplicates it
+ */
+function stripAutoWorkerOrderNote(note: string): string {
+  return String(note || '')
+    .replace(/\s*\(คนลำดับที่\s*\d+\s*\/\s*\d+\)\s*/g, ' ')
+    .trim();
+}
+
+/**
  * Transform raw Google Sheet rows into DepositRecord objects
  */
 export function parseRowsToRecords(rows: any[][]): DepositRecord[] {
@@ -576,7 +641,7 @@ export function parseRowsToRecords(rows: any[][]): DepositRecord[] {
     if (!row || !Array.isArray(row) || row.length === 0) return false;
 
     // Detect and discard table header row (แถวแรกที่เป็นหัวตาราง ไม่นับเป็นข้อมูล)
-    const c0 = String(row[0] || '').trim();
+    const c0 = String(row[0] || '').replace(/^\uFEFF/, '').trim();
     const c1 = String(row[1] || '').trim();
     const c2 = String(row[2] || '').trim();
     const c3 = String(row[3] || '').trim();
@@ -590,6 +655,7 @@ export function parseRowsToRecords(rows: any[][]): DepositRecord[] {
       c2.includes('เลขที่คำขอ') ||
       c3.includes('เล่มที่ใบเสร็จ') ||
       c5.includes('ประเภทนายจ้าง') ||
+      c5.includes('ประเภทผู้ยื่น') ||
       c7.includes('ชื่อนายจ้าง') ||
       c17.includes('สำนักงานจัดหางานที่รับคำขอ')
     ) {
@@ -602,55 +668,74 @@ export function parseRowsToRecords(rows: any[][]): DepositRecord[] {
     });
   });
 
-  // Group rows belonging to the same transaction (e.g. 1 employer with 3 rows of workers)
-  const groupedMap = new Map<string, { baseRow: any[]; workers: ForeignWorker[]; totalAmount: number; count: number }>();
+  // Group rows belonging to the same transaction (e.g. 1 employer with multiple workers on same receipt)
+  // Always include employmentOffice & paymentDate in the key to prevent cross-office collisions!
+  const groupedMap = new Map<
+    string,
+    { baseRow: any[]; workers: ForeignWorker[]; totalAmount: number; count: number; cleanNote: string }
+  >();
 
   validRows.forEach((row: any[], rowIndex: number) => {
     const reqNum = String(row[2] || '').trim();
     const recBook = String(row[3] || '').trim();
     const recNum = String(row[4] || '').trim();
     const employerId = String(row[6] || '').trim();
+    const officeKey = String(row[17] || '').trim();
+    const dateKey = String(row[1] || '').trim();
 
-    // Grouping key: requestNumber + receiptBook + receiptNumber + employerId
-    // If request and receipt are given, group by them. Otherwise, row is independent.
-    const groupKey = (reqNum || recNum) 
-      ? `${reqNum}_${recBook}_${recNum}_${employerId}` 
+    // Grouping key includes employmentOffice and paymentDate so rows from different offices/dates never collide
+    const groupKey = (reqNum || recNum)
+      ? `${reqNum}_${recBook}_${recNum}_${employerId}_${officeKey}_${dateKey}`
       : `row_${rowIndex}`;
 
-    const ids = (row[14] || '').split('\n').map((s: string) => s.replace(/^\d+\.\s*/, '').trim()).filter(Boolean);
-    const names = (row[15] || '').split('\n').map((s: string) => s.replace(/^\d+\.\s*/, '').trim()).filter(Boolean);
-    const nats = (row[16] || '').split('\n').map((s: string) => s.replace(/^\d+\.\s*/, '').trim()).filter(Boolean);
-    
+    const ids = String(row[14] || '')
+      .split('\n')
+      .map((s: string) => s.replace(/^\d+\.\s*/, '').trim())
+      .filter((s: string) => s !== '' && s !== '-');
+    const names = String(row[15] || '')
+      .split('\n')
+      .map((s: string) => s.replace(/^\d+\.\s*/, '').trim())
+      .filter((s: string) => s !== '' && s !== '-');
+    const nats = String(row[16] || '')
+      .split('\n')
+      .map((s: string) => s.replace(/^\d+\.\s*/, '').trim())
+      .filter((s: string) => s !== '' && s !== '-');
+
     const countInRow = parseInt(String(row[10] || '').replace(/\D/g, ''), 10) || Math.max(names.length, ids.length, 1);
     const normalizedRowCategory = normalizeAlienCategory(row[9]);
+    const targetWorkerEntries = Math.max(names.length, ids.length, countInRow, 1);
     const currentWorkers: ForeignWorker[] = [];
-    for (let i = 0; i < Math.max(names.length, ids.length, countInRow); i++) {
-      if (names[i] || ids[i]) {
-        currentWorkers.push({
-          id: `w-sheet-${rowIndex}-${i}`,
-          idCardNumber: ids[i] || '',
-          name: names[i] || '',
-          nationality: nats[i] || 'เมียนมา (Myanmar)',
-          category: normalizedRowCategory,
-        });
-      }
+    for (let i = 0; i < targetWorkerEntries; i++) {
+      currentWorkers.push({
+        id: `w-sheet-${rowIndex}-${i}`,
+        idCardNumber: ids[i] || '-',
+        name: names[i] || '-',
+        nationality: nats[i] || nats[0] || 'เมียนมา (Myanmar)',
+        category: normalizedRowCategory,
+        requestNumber: reqNum || undefined,
+      });
     }
 
     const rawAmt = String(row[12] || '').replace(/,/g, '').trim();
     const parsedAmt = parseFloat(rawAmt);
     const rowAmount = !isNaN(parsedAmt) && parsedAmt > 0 ? parsedAmt : (countInRow * 1000);
+    const cleanedRowNote = stripAutoWorkerOrderNote(String(row[20] || ''));
 
     if (groupedMap.has(groupKey)) {
       const existing = groupedMap.get(groupKey)!;
       existing.workers.push(...currentWorkers);
       existing.totalAmount += rowAmount;
       existing.count += countInRow;
+      if (!existing.cleanNote && cleanedRowNote) {
+        existing.cleanNote = cleanedRowNote;
+      }
     } else {
       groupedMap.set(groupKey, {
         baseRow: row,
         workers: currentWorkers,
         totalAmount: rowAmount,
         count: countInRow,
+        cleanNote: cleanedRowNote,
       });
     }
   });
@@ -665,24 +750,25 @@ export function parseRowsToRecords(rows: any[][]): DepositRecord[] {
     records.push({
       id: `sheet-rec-${index}-${row[2] || Date.now()}`,
       paymentDate: normalizePaymentDateToIso(row[1]) || String(row[1] || '').trim(),
-      requestNumber: row[2] || '',
-      receiptBook: row[3] || '',
-      receiptNumber: row[4] || '',
-      employerType: row[5] === 'นิติบุคคล' ? 'company' : 'individual',
-      idCardNumber: row[6] || '',
-      employerName: row[7] || '',
-      phoneNumber: row[8] || '',
+      requestNumber: String(row[2] || '').trim(),
+      receiptBook: String(row[3] || '').trim(),
+      receiptNumber: String(row[4] || '').trim(),
+      employerType: String(row[5] || '').trim() === 'นิติบุคคล' ? 'company' : 'individual',
+      idCardNumber: String(row[6] || '').trim(),
+      employerName: String(row[7] || '').trim(),
+      phoneNumber: String(row[8] || '').trim(),
       alienCategory: normalizeAlienCategory(item.workers[0]?.category || row[9]),
       alienCount: finalCount,
       ratePerPerson: parseInt(String(row[11] || '').replace(/\D/g, ''), 10) || 1000,
       totalAmount: finalAmount,
-      thaiBahtText: item.workers.length > 1 ? numberToThaiBahtText(finalAmount) : (row[13] || numberToThaiBahtText(finalAmount)),
+      thaiBahtText: item.workers.length > 1 ? numberToThaiBahtText(finalAmount) : (String(row[13] || '').trim() || numberToThaiBahtText(finalAmount)),
       workers: item.workers,
-      employmentOffice: row[17] || '',
-      officerName: row[18] || '',
-      officerPosition: row[19] || '',
-      notes: row[20] || '',
-      createdAt: row[21] || new Date().toISOString(),
+      employmentOffice: String(row[17] || '').trim(),
+      officerName: String(row[18] || '').trim(),
+      officerPosition: String(row[19] || '').trim(),
+      notes: item.cleanNote,
+      createdAt: String(row[21] || '').trim() || new Date().toISOString(),
+      syncedToSheet: true,
     });
     index++;
   });
@@ -692,7 +778,7 @@ export function parseRowsToRecords(rows: any[][]): DepositRecord[] {
 
 /**
  * Fetch all records from Google Sheet to sync live data across multiple officers/devices
- * Supports OAuth access token, Apps Script Webhook, and Public Sheet view (0 login)
+ * Supports OAuth access token, Direct Public CSV Export (lossless & 0 login), GVIZ JSON, and Apps Script fallback
  */
 export async function fetchRecordsFromSheet(
   accessToken?: string | null,
@@ -728,8 +814,29 @@ export async function fetchRecordsFromSheet(
     }
   }
 
-  // Method 2: Google Visualization API (Zero Login & ZERO Apps Script quota usage!)
-  // ใช้เป็นช่องทางอ่านหลักเพื่อไม่ให้ไปแย่งคิวกับ Apps Script doPost เวลาหลายเครื่องบันทึกพร้อมกัน
+  // Method 2: Direct Public CSV Export (Zero Login, ZERO Apps Script quota, AND ZERO dropped mixed-type cells!)
+  // ใช้เป็นช่องทางอ่านหลักเพราะ gviz JSON มักตัดเซลล์ที่เป็นตัวอักษรในคอลัมน์ตัวเลข (เลขคำขอ/เล่มที่/เลขที่ใบเสร็จ) ทิ้งเป็น null
+  try {
+    const cacheBuster = Date.now();
+    const csvRes = await fetch(
+      `https://docs.google.com/spreadsheets/d/${spreadsheetId}/export?format=csv&gid=0&_t=${cacheBuster}`,
+      { mode: 'cors', redirect: 'follow', cache: 'no-store' }
+    );
+    if (csvRes.ok) {
+      const csvText = await csvRes.text();
+      const trimmed = csvText.trimStart();
+      if (trimmed && !trimmed.startsWith('<!DOCTYPE') && !trimmed.startsWith('<html')) {
+        const matrix = parseCsvMatrix(csvText);
+        if (matrix.length > 0) {
+          return parseRowsToRecords(matrix);
+        }
+      }
+    }
+  } catch {
+    // fallback to gviz JSON below
+  }
+
+  // Method 3: Google Visualization API JSON (Fallback if CSV export is blocked)
   try {
     const cacheBuster = Math.floor(Date.now() / 5000);
     const gvizRes = await fetch(
@@ -758,7 +865,7 @@ export async function fetchRecordsFromSheet(
     // fallback to Apps Script doGet below
   }
 
-  // Method 3: Google Apps Script Webhook (Fallback only when gviz & OAuth are unavailable)
+  // Method 4: Google Apps Script Webhook (Fallback only when CSV & gviz & OAuth are unavailable)
   const webhookUrl = getAppsScriptUrl();
   if (webhookUrl) {
     try {
@@ -812,29 +919,66 @@ export const setAppsScriptUrl = (url: string | null) => {
   }
 };
 
-/**
- * Append record using Google Apps Script Webhook (High-Concurrency Verified Batch Mode)
- * - Sends ALL workers of the record in ONE single atomic HTTP POST (cuts lock contention 5-10x)
- * - Includes unique batchId for idempotent deduplication in Apps Script CacheService
- * - Reads real JSON confirmation (no blind no-cors) + automatic exponential backoff retry with jitter
- */
-export async function appendRecordViaAppsScript(
+// Track per-worker row write progress in localStorage so interrupted multi-worker saves
+// resume cleanly from the exact unsent worker without EVER losing or duplicating rows.
+const BATCH_PROGRESS_STORAGE_KEY = 'doe_batch_written_rows_v1';
+
+function loadBatchProgressMap(): Record<string, { written: number[]; updatedAt: number }> {
+  try {
+    const raw = localStorage.getItem(BATCH_PROGRESS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveBatchProgressMap(map: Record<string, { written: number[]; updatedAt: number }>): void {
+  try {
+    // Keep only the 150 most recent entries to keep storage tiny
+    const entries = Object.entries(map)
+      .sort((a, b) => (b[1]?.updatedAt || 0) - (a[1]?.updatedAt || 0))
+      .slice(0, 150);
+    localStorage.setItem(BATCH_PROGRESS_STORAGE_KEY, JSON.stringify(Object.fromEntries(entries)));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function getSavedBatchWrittenIndices(batchId: string): number[] {
+  const map = loadBatchProgressMap();
+  const entry = map[batchId];
+  return Array.isArray(entry?.written) ? entry.written : [];
+}
+
+function recordBatchWrittenIndices(batchId: string, indices: number[], totalRows: number): void {
+  const map = loadBatchProgressMap();
+  const existing = new Set<number>(Array.isArray(map[batchId]?.written) ? map[batchId].written : []);
+  indices.forEach((idx) => existing.add(idx));
+
+  if (existing.size >= totalRows) {
+    delete map[batchId];
+  } else {
+    map[batchId] = { written: Array.from(existing).sort((a, b) => a - b), updatedAt: Date.now() };
+  }
+  saveBatchProgressMap(map);
+}
+
+interface AppsScriptPostJson {
+  status?: string;
+  result?: string;
+  count?: number;
+  duplicateSkipped?: boolean;
+  version?: string;
+  message?: string;
+}
+
+async function postJsonToAppsScript(
   scriptUrl: string,
-  record: DepositRecord,
+  payload: Record<string, unknown>,
   maxRetries = 4
-): Promise<{ status: string; writtenRows: number; duplicateSkipped?: boolean }> {
-  const rowsData = formatRecordToRows(record, 1);
-  const batchId = String(record.id || `${record.requestNumber}_${record.receiptNumber}_${record.createdAt}`);
-
-  const payload = {
-    action: 'append_rows_batch',
-    batchId,
-    expectedRows: rowsData.length,
-    rows: rowsData,
-    row: rowsData[0],
-    totalWorkers: rowsData.length,
-  };
-
+): Promise<AppsScriptPostJson> {
   let lastErrorMessage = 'เซิร์ฟเวอร์ Google Sheet กำลังติดคิวหนาแน่น';
 
   for (let attempt = 1; attempt <= maxRetries; attempt++) {
@@ -857,26 +1001,18 @@ export async function appendRecordViaAppsScript(
 
       if (res.ok) {
         const text = await res.text();
-        let json: any = null;
+        let json: AppsScriptPostJson | null = null;
         try {
           json = JSON.parse(text);
         } catch {
-          // Non-JSON HTML response (e.g. Google temporary overload page)
           lastErrorMessage = 'Google Apps Script ตอบกลับผิดรูปแบบ (อาจกำลังโหลดสูง)';
         }
 
-        if (json && json.status === 'success') {
-          const writtenRows = typeof json.count === 'number' ? json.count : rowsData.length;
-          // Verify all worker rows were written (unless deduplicated as already written)
-          if (writtenRows >= rowsData.length || json.duplicateSkipped) {
-            return {
-              status: 'success',
-              writtenRows,
-              duplicateSkipped: Boolean(json.duplicateSkipped),
-            };
-          }
-          lastErrorMessage = `บันทึกได้ไม่ครบจำนวน (${writtenRows}/${rowsData.length} แถว)`;
-        } else if (json && json.message) {
+        const isOk = Boolean(json && (json.status === 'success' || json.result === 'success'));
+        if (isOk && json) {
+          return json;
+        }
+        if (json && json.message) {
           lastErrorMessage = String(json.message);
         }
       } else if (res.status === 429 || res.status >= 500) {
@@ -890,21 +1026,153 @@ export async function appendRecordViaAppsScript(
         lastErrorMessage = 'หมดเวลารอตอบกลับจาก Google Sheet (Timeout)';
       } else if (typeof navigator !== 'undefined' && !navigator.onLine) {
         lastErrorMessage = 'อุปกรณ์ไม่ได้เชื่อมต่ออินเทอร์เน็ต';
-        break; // No need to spin retries while offline; background queue will retry on 'online'
+        break;
       } else {
         lastErrorMessage = err?.message || 'เชื่อมต่อ Google Apps Script ไม่สำเร็จ';
       }
     }
 
     if (attempt < maxRetries) {
-      // Exponential backoff + random jitter to spread concurrent offices smoothly
       const jitter = Math.floor(Math.random() * 900);
-      const delay = 1000 * Math.pow(2, attempt - 1) + jitter;
+      const delay = 900 * Math.pow(2, attempt - 1) + jitter;
       await new Promise((resolve) => setTimeout(resolve, delay));
     }
   }
 
   throw new Error(lastErrorMessage);
+}
+
+/**
+ * Append record using Google Apps Script Webhook (100% Verified Multi-Worker Mode)
+ * - Compatible with BOTH v2-batch Apps Script (atomic 1-request write) AND v1-legacy Apps Script (single-row write).
+ * - NEVER falsely assumes all workers were written when a legacy v1 script omits `json.count`!
+ *   If legacy v1 is detected (only row 1 written), immediately sends workers 2..N individually and verifies every row.
+ * - Tracks per-worker write progress per batchId so auto-retry resumes cleanly with ZERO lost or duplicate workers.
+ */
+export async function appendRecordViaAppsScript(
+  scriptUrl: string,
+  record: DepositRecord,
+  maxRetries = 4
+): Promise<{ status: string; writtenRows: number; duplicateSkipped?: boolean }> {
+  const rowsData = formatRecordToRows(record, 1);
+  if (rowsData.length === 0) {
+    return { status: 'success', writtenRows: 0 };
+  }
+
+  const batchId = String(record.id || `${record.requestNumber}_${record.receiptNumber}_${record.createdAt}`);
+  const writtenSet = new Set<number>(getSavedBatchWrittenIndices(batchId));
+  const remainingIndices = rowsData.map((_, idx) => idx).filter((idx) => !writtenSet.has(idx));
+
+  if (remainingIndices.length === 0) {
+    return { status: 'success', writtenRows: rowsData.length, duplicateSkipped: true };
+  }
+
+  // Case A: Only 1 row remaining to send
+  if (remainingIndices.length === 1) {
+    const idx = remainingIndices[0];
+    const row = rowsData[idx];
+    const json = await postJsonToAppsScript(
+      scriptUrl,
+      {
+        action: 'append_row',
+        batchId: rowsData.length === 1 ? batchId : `${batchId}_r${idx}`,
+        expectedRows: 1,
+        rows: [row],
+        row,
+        totalWorkers: 1,
+      },
+      maxRetries
+    );
+    recordBatchWrittenIndices(batchId, [idx], rowsData.length);
+    return {
+      status: 'success',
+      writtenRows: rowsData.length,
+      duplicateSkipped: Boolean(json.duplicateSkipped),
+    };
+  }
+
+  // Case B: Multiple workers remaining (2+ workers under same employer)
+  const remainingRows = remainingIndices.map((idx) => rowsData[idx]);
+  const attemptBatchId =
+    writtenSet.size === 0 ? batchId : `${batchId}_rem_${remainingIndices[0]}_${remainingIndices.length}`;
+
+  const firstResp = await postJsonToAppsScript(
+    scriptUrl,
+    {
+      action: 'append_rows_batch',
+      batchId: attemptBatchId,
+      expectedRows: remainingRows.length,
+      rows: remainingRows,
+      row: remainingRows[0],
+      totalWorkers: remainingRows.length,
+    },
+    maxRetries
+  );
+
+  // STRICT VERIFICATION:
+  // Only treat the batch as completely written if Apps Script explicitly confirmed `count >= remainingRows.length`
+  // (or explicitly flagged `duplicateSkipped: true` from v2 CacheService).
+  const reportedCount = typeof firstResp.count === 'number' ? firstResp.count : null;
+  if (
+    (reportedCount !== null && reportedCount >= remainingRows.length) ||
+    firstResp.duplicateSkipped === true
+  ) {
+    recordBatchWrittenIndices(batchId, remainingIndices, rowsData.length);
+    return {
+      status: 'success',
+      writtenRows: rowsData.length,
+      duplicateSkipped: Boolean(firstResp.duplicateSkipped),
+    };
+  }
+
+  // Legacy v1 Apps Script detected (omitted `count` and wrote only `data.row` = remainingRows[0]),
+  // OR partial batch write: persist confirmed rows immediately and send all remaining workers one-by-one!
+  const confirmedInFirstCall =
+    reportedCount !== null ? Math.max(0, Math.min(reportedCount, remainingRows.length)) : 1;
+
+  if (confirmedInFirstCall > 0) {
+    const confirmedIndices = remainingIndices.slice(0, confirmedInFirstCall);
+    confirmedIndices.forEach((idx) => writtenSet.add(idx));
+    recordBatchWrittenIndices(batchId, confirmedIndices, rowsData.length);
+  }
+
+  const stillToSend = remainingIndices.slice(confirmedInFirstCall);
+  for (let i = 0; i < stillToSend.length; i++) {
+    const idx = stillToSend[i];
+    const row = rowsData[idx];
+
+    // Gentle pacing between individual rows to avoid Apps Script lock contention
+    await new Promise((resolve) => setTimeout(resolve, 180));
+
+    try {
+      await postJsonToAppsScript(
+        scriptUrl,
+        {
+          action: 'append_row',
+          batchId: `${batchId}_r${idx}`,
+          expectedRows: 1,
+          rows: [row],
+          row,
+          totalWorkers: 1,
+        },
+        maxRetries
+      );
+      writtenSet.add(idx);
+      recordBatchWrittenIndices(batchId, [idx], rowsData.length);
+    } catch (err: any) {
+      const done = writtenSet.size;
+      const missing = rowsData.length - done;
+      throw new Error(
+        `บันทึกแรงงานแล้ว ${done}/${rowsData.length} คน (ค้างอีก ${missing} คน — ${err?.message || 'ระบบจะส่งส่วนที่เหลือให้อัตโนมัติ'})`
+      );
+    }
+  }
+
+  return {
+    status: 'success',
+    writtenRows: rowsData.length,
+    duplicateSkipped: false,
+  };
 }
 
 /**

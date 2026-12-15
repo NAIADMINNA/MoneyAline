@@ -62,8 +62,12 @@ export function exportDatabaseToCSV(
     }
 
     if (workers.length > 0) {
-      // แยกแถวรายคน: 1 แถวต่อแรงงาน 1 คน ไม่มีการซ้อนข้อความในเซลล์
+      const baseNote = String(r.notes || '')
+        .replace(/\s*\(คนลำดับที่\s*\d+\s*\/\s*\d+\)\s*/g, ' ')
+        .trim();
       workers.forEach((w, wIdx) => {
+        const orderSuffix = workers.length > 1 ? `(คนลำดับที่ ${wIdx + 1}/${workers.length})` : '';
+        const finalNote = baseNote && orderSuffix ? `${baseNote} ${orderSuffix}` : (baseNote || orderSuffix);
         const rowCells: (string | number)[] = [
           seq++,                                                // 1. ลำดับที่
           paymentDateBE,                                        // 2. วันที่ชำระเงิน (พ.ศ.)
@@ -85,7 +89,7 @@ export function exportDatabaseToCSV(
           r.employmentOffice || '',                             // 18. สำนักงานจัดหางานที่รับคำขอ
           r.officerName || '',                                  // 19. เจ้าหน้าที่ผู้รับเงิน
           r.officerPosition || '',                              // 20. ตำแหน่งเจ้าหน้าที่
-          r.notes ? (workers.length > 1 ? `${r.notes} (คนลำดับที่ ${wIdx + 1}/${workers.length})` : r.notes) : (workers.length > 1 ? `(คนลำดับที่ ${wIdx + 1}/${workers.length})` : ''), // 21. หมายเหตุ
+          finalNote,                                            // 21. หมายเหตุ
           timestampBE,                                          // 22. Timestamp
         ];
         rows.push(rowCells.map(escapeCsvCell).join(','));
