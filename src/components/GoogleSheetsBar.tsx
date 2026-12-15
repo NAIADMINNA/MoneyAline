@@ -28,7 +28,8 @@ import {
   Monitor,
   Clock,
   Search,
-  PlayCircle
+  PlayCircle,
+  FileImage
 } from 'lucide-react';
 import { User, onAuthStateChanged } from 'firebase/auth';
 import { auth } from '../firebase';
@@ -88,6 +89,7 @@ import {
 } from '../utils/officerPositionConfig';
 import { AdminCorrectionInbox } from './AdminCorrectionInbox';
 import { VideoTutorialModal } from './VideoTutorialModal';
+import { InfographicManualModal } from './InfographicManualModal';
 
 interface GoogleSheetsBarProps {
   user: User | null;
@@ -149,6 +151,7 @@ export const GoogleSheetsBar: React.FC<GoogleSheetsBarProps> = ({
   };
 
   const [showVideoTutorial, setShowVideoTutorial] = useState(false);
+  const [showInfographicManual, setShowInfographicManual] = useState(false);
 
   const [inputUrl, setInputUrl] = useState('');
   const [copiedCode, setCopiedCode] = useState(false);
@@ -1209,32 +1212,42 @@ function doPost(e) {
               </div>
             </div>
 
-            {/* คู่มือวิดีโอการใช้งาน (เฉพาะในส่วนผู้พัฒนาระบบก่อน) */}
+            {/* คู่มือการใช้งานระบบ: แบบ Infographic + วิดีโอ (เฉพาะในส่วนผู้พัฒนาระบบก่อน) */}
             <div className="mt-4 bg-[#FEF9C3] border-2 border-black rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3 shadow-[4px_4px_0px_0px_#000000]">
               <div className="flex items-start gap-2.5 min-w-0 flex-1">
-                <div className="w-9 h-9 rounded-lg bg-[#FFE500] border-2 border-black flex items-center justify-center shrink-0 shadow-[2px_2px_0px_0px_#000000]">
-                  <PlayCircle className="w-5 h-5 text-black" />
+                <div className="w-9 h-9 rounded-lg bg-[#6EE7B7] border-2 border-black flex items-center justify-center shrink-0 shadow-[2px_2px_0px_0px_#000000]">
+                  <FileImage className="w-5 h-5 text-black" />
                 </div>
                 <div className="min-w-0">
                   <div className="text-xs font-black text-black flex items-center gap-1.5 flex-wrap">
-                    <span>วิดีโอคู่มือตัวอย่างการใช้งานระบบ (HD 720p + เสียงบรรยายไทย)</span>
+                    <span>คู่มือการดำเนินการระบบ (รูปแบบ Infographic + วิดีโอ HD)</span>
                     <span className="text-[10px] bg-black text-[#FFE500] px-2 py-0.5 rounded font-black">
                       ผู้พัฒนาระบบเท่านั้น
                     </span>
                   </div>
                   <div className="text-[11px] text-slate-900 font-bold mt-0.5 leading-relaxed">
-                    ครบ 3 ตอน (14 ฉาก): บันทึกเงินหลักประกัน · แจ้งแก้ไขและติดตามสถานะผ่าน JEABNAKUB · แอดมินส่งหมายเหตุและปิดงาน พร้อมปุ่มดาวน์โหลดเป็นไฟล์วิดีโอ (.webm)
+                    ครบ 3 ส่วนตรงฟอร์มจริง: บันทึกเงินหลักประกัน 4 ขั้นตอน · แจ้งแก้ไขและติดตามผ่าน JEABNAKUB · แอดมินตอบกลับและปิดงาน พร้อมปุ่มดาวน์โหลดภาพ PNG (HD) และพิมพ์ PDF
                   </div>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => setShowVideoTutorial(true)}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#FFE500] hover:bg-[#facc15] border-2 border-black text-black text-xs font-black shadow-[3px_3px_0px_0px_#000000] hover:-translate-x-0.5 hover:-translate-y-0.5 active:translate-x-0.5 active:translate-y-0.5 active:shadow-none transition-all cursor-pointer shrink-0"
-              >
-                <PlayCircle className="w-4 h-4" />
-                <span>คู่มือวิดีโอการใช้งาน</span>
-              </button>
+              <div className="flex items-center gap-2 flex-wrap shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setShowInfographicManual(true)}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#6EE7B7] hover:bg-[#34D399] border-2 border-black text-black text-xs font-black shadow-[3px_3px_0px_0px_#000000] hover:-translate-x-0.5 hover:-translate-y-0.5 active:translate-x-0.5 active:translate-y-0.5 active:shadow-none transition-all cursor-pointer whitespace-nowrap"
+                >
+                  <FileImage className="w-4 h-4" />
+                  <span>คู่มือแบบ Infographic</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowVideoTutorial(true)}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#FFE500] hover:bg-[#facc15] border-2 border-black text-black text-xs font-black shadow-[3px_3px_0px_0px_#000000] hover:-translate-x-0.5 hover:-translate-y-0.5 active:translate-x-0.5 active:translate-y-0.5 active:shadow-none transition-all cursor-pointer whitespace-nowrap"
+                >
+                  <PlayCircle className="w-4 h-4" />
+                  <span>คู่มือวิดีโอการใช้งาน</span>
+                </button>
+              </div>
             </div>
 
             {/* กล่องรายการแจ้งข้อมูลที่บันทึกผิดแบบ Real-time (JEABNAKUB Admin Inbox) */}
@@ -2294,6 +2307,20 @@ function doPost(e) {
         isOpen={showVideoTutorial}
         onClose={() => setShowVideoTutorial(false)}
         onNotify={onNotify}
+        onSwitchToInfographic={() => {
+          setShowVideoTutorial(false);
+          setShowInfographicManual(true);
+        }}
+      />
+
+      <InfographicManualModal
+        isOpen={showInfographicManual}
+        onClose={() => setShowInfographicManual(false)}
+        onNotify={onNotify}
+        onSwitchToVideo={() => {
+          setShowInfographicManual(false);
+          setShowVideoTutorial(true);
+        }}
       />
 
     </div>

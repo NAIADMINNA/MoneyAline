@@ -15,6 +15,7 @@ import {
   Sparkles,
   Loader2,
   Mic,
+  FileImage,
 } from 'lucide-react';
 import {
   TUTORIAL_CHAPTERS,
@@ -32,6 +33,7 @@ interface VideoTutorialModalProps {
   isOpen: boolean;
   onClose: () => void;
   onNotify?: (msg: string) => void;
+  onSwitchToInfographic?: () => void;
 }
 
 type VoiceProfileId = 'Aoede' | 'Kore' | 'Zephyr' | 'Puck' | 'browser';
@@ -166,6 +168,7 @@ export const VideoTutorialModal: React.FC<VideoTutorialModalProps> = ({
   isOpen,
   onClose,
   onNotify,
+  onSwitchToInfographic,
 }) => {
   const [chapter, setChapter] = useState<TutorialChapterId>('all');
   const [sceneIndex, setSceneIndex] = useState(0);
@@ -969,6 +972,18 @@ export const VideoTutorialModal: React.FC<VideoTutorialModalProps> = ({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {onSwitchToInfographic && !isRecording && !isPreparingRecording && (
+              <button
+                type="button"
+                onClick={onSwitchToInfographic}
+                title="เปิดคู่มือแบบ Infographic (ไม่ต้องใช้เสียง + ดาวน์โหลดภาพ PNG ได้)"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border-2 border-black bg-white hover:bg-[#ECFDF5] text-black text-xs font-black shadow-[2px_2px_0px_0px_#000000] cursor-pointer whitespace-nowrap"
+              >
+                <FileImage className="w-3.5 h-3.5" />
+                <span className="hidden md:inline">แบบ Infographic</span>
+              </button>
+            )}
+
             {isPreparingRecording ? (
               <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border-2 border-black bg-white text-black text-xs font-black shadow-[2px_2px_0px_0px_#000000] whitespace-nowrap">
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1213,8 +1228,18 @@ export const VideoTutorialModal: React.FC<VideoTutorialModalProps> = ({
               </div>
 
               {aiVoiceNotice && voiceProfile !== 'browser' && (
-                <div className="text-[11px] font-bold text-amber-900 bg-amber-50 border-2 border-amber-500 rounded-lg px-2.5 py-1.5 leading-relaxed">
-                  {aiVoiceNotice}
+                <div className="text-[11px] font-bold text-amber-900 bg-amber-50 border-2 border-amber-500 rounded-lg px-2.5 py-1.5 leading-relaxed flex flex-wrap items-center justify-between gap-2">
+                  <span>{aiVoiceNotice}</span>
+                  {onSwitchToInfographic && (
+                    <button
+                      type="button"
+                      onClick={onSwitchToInfographic}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border-2 border-black bg-[#6EE7B7] hover:bg-[#34D399] text-black text-[11px] font-black cursor-pointer shrink-0"
+                    >
+                      <FileImage className="w-3.5 h-3.5" />
+                      <span>เปิดคู่มือแบบ Infographic แทน</span>
+                    </button>
+                  )}
                 </div>
               )}
 

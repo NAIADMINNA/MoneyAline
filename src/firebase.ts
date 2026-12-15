@@ -3,22 +3,26 @@ import { getAuth } from 'firebase/auth';
 import {
   initializeFirestore,
   getFirestore,
+  setLogLevel,
   doc,
   getDocFromServer,
   type Firestore,
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
+// Suppress transient WebChannel transport reconnect warnings while preserving all real Firestore errors
+setLogLevel('error');
+
 // Initialize single shared Firebase app instance
 export const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApps()[0];
 
 // Explicitly pass firestoreDatabaseId from firebase-applet-config.json
-// Enable experimentalAutoDetectLongPolling to prevent WebChannelConnection transport drops behind proxies/iframes
+// Use experimentalForceLongPolling to bypass unstable streaming WebChannel drops behind proxies/iframes
 function createFirestoreInstance(): Firestore {
   try {
     return initializeFirestore(
       app,
-      { experimentalAutoDetectLongPolling: true },
+      { experimentalForceLongPolling: true },
       firebaseConfig.firestoreDatabaseId
     );
   } catch {
