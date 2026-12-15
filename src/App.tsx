@@ -844,6 +844,7 @@ export default function App() {
 
       {/* Main Content Area */}
       <main className="flex-1 py-6 px-4 sm:px-6">
+        <div className={layoutContainerClass}>
         {/* Google Sheets Connection & Sync Bar (Hidden by default, unlocked with password) */}
         <GoogleSheetsBar
           user={user}
@@ -900,7 +901,7 @@ export default function App() {
 
         {activeTab === 'ledger' && (
           <div className="animate-in fade-in duration-200">
-            <div className={`${layoutContainerClass} mb-4 flex items-center justify-between bg-[#FFE500] border-2 border-black p-4 rounded-xl shadow-[4px_4px_0px_0px_#000000]`}>
+            <div className="w-full mb-4 flex items-center justify-between bg-[#FFE500] border-2 border-black p-4 rounded-xl shadow-[4px_4px_0px_0px_#000000]">
               <div>
                 <h2 className="text-xl font-black text-black">
                   ทะเบียนประวัติการวางหลักประกัน
@@ -922,7 +923,7 @@ export default function App() {
 
         {activeTab === 'stats' && (
           <div className="animate-in fade-in duration-200">
-            <div className={`${layoutContainerClass} mb-5 flex items-center justify-between bg-[#FFE500] border-3 border-black p-4 sm:p-5 rounded-xl shadow-[5px_5px_0px_0px_#000000]`}>
+            <div className="w-full mb-5 flex items-center justify-between bg-[#FFE500] border-3 border-black p-4 sm:p-5 rounded-xl shadow-[5px_5px_0px_0px_#000000]">
               <div>
                 <h2 className="text-xl sm:text-2xl font-black text-black">
                   รายงานสรุปและสถิติภาพรวม
@@ -946,6 +947,7 @@ export default function App() {
             />
           </div>
         )}
+        </div>
       </main>
 
       {/* UI Design Themes Gallery Modal */}

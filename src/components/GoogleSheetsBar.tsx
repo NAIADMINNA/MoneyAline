@@ -967,7 +967,7 @@ function doPost(e) {
   };
 
   return (
-    <div className="w-full max-w-[1600px] 2xl:max-w-[1720px] mx-auto px-4 sm:px-6 transition-all duration-300">
+    <div className="w-full transition-all duration-300">
       {isAdminUnlocked && (
         <div className="bg-white rounded-xl border-2 border-black shadow-[6px_6px_0px_0px_#000000] p-4 flex flex-col md:flex-row items-start md:items-center justify-between gap-3.5 mb-6 animate-in fade-in slide-in-from-top-2 duration-200">
         

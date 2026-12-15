@@ -833,7 +833,7 @@ export const DepositForm: React.FC<DepositFormProps> = ({
   };
 
   return (
-    <div className="w-full max-w-[1600px] 2xl:max-w-[1720px] mx-auto bg-white rounded-2xl shadow-[8px_8px_0px_0px_#000000] border-3 border-black overflow-hidden font-sans relative transition-all duration-300">
+    <div className="w-full bg-white rounded-2xl shadow-[8px_8px_0px_0px_#000000] border-3 border-black overflow-hidden font-sans relative transition-all duration-300">
       
       {/* Reset Success Notification Toast */}
       {resetSuccess && (

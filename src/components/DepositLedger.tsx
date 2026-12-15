@@ -122,7 +122,7 @@ export const DepositLedger: React.FC<DepositLedgerProps> = ({
   };
 
   return (
-    <div className="w-full max-w-[1600px] 2xl:max-w-[1720px] mx-auto space-y-4 transition-all duration-300">
+    <div className="w-full space-y-4 transition-all duration-300">
       {/* Unsynced Records Alert Banner */}
       {unsyncedCount > 0 && (
         <div className="bg-[#FDE68A] border-2 border-black rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs shadow-[4px_4px_0px_0px_#000000]">

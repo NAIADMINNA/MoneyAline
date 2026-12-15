@@ -262,7 +262,7 @@ const book = String(r.receiptBook || '').trim();
   }, [filteredRecordsForExport]);
 
   return (
-    <div className="w-full max-w-[1600px] 2xl:max-w-[1720px] mx-auto space-y-6 transition-all duration-300">
+    <div className="w-full space-y-6 transition-all duration-300">
 
       {/* CSV Export & Office Selector Panel (ตามที่ผู้ใช้งานร้องขอ) */}
       <div className="bg-[#D1FAE5] rounded-2xl border-3 border-black p-5 sm:p-6 shadow-[6px_6px_0px_0px_#000000] relative overflow-visible">
