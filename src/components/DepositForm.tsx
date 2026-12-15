@@ -64,6 +64,7 @@ interface DepositFormProps {
   onConnectGoogle?: () => void;
   hasWebhook?: boolean;
   onOpenAdminRequestConfig?: () => void;
+  onDirtyChange?: (isDirty: boolean) => void;
 }
 
 const LAST_EMPLOYER_TYPE_KEY = 'doe_last_employer_type';
@@ -76,6 +77,7 @@ export const DepositForm: React.FC<DepositFormProps> = ({
   onConnectGoogle,
   hasWebhook = false,
   onOpenAdminRequestConfig,
+  onDirtyChange,
 }) => {
   const [formData, setFormData] = useState<FormDataState>(() => {
     const init = initialData || DEFAULT_FORM_DATA;
@@ -98,6 +100,41 @@ export const DepositForm: React.FC<DepositFormProps> = ({
     };
   });
   const [errors, setErrors] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    if (!onDirtyChange) return;
+    const hasWorkerInput = (formData.workers || []).some(
+      (w) => Boolean(w.name?.trim() || w.idCardNumber?.trim() || w.requestNumber?.trim())
+    );
+    const hasEmployerInput = Boolean(
+      formData.requestNumber?.trim() ||
+      formData.receiptBook?.trim() ||
+      formData.receiptNumber?.trim() ||
+      formData.employerName?.trim() ||
+      formData.individualName?.trim() ||
+      formData.individualIdCard?.trim() ||
+      formData.companyName?.trim() ||
+      formData.companyId?.trim() ||
+      formData.idCardNumber?.trim() ||
+      formData.phoneNumber?.trim() ||
+      formData.notes?.trim()
+    );
+    onDirtyChange(hasEmployerInput || hasWorkerInput);
+  }, [
+    onDirtyChange,
+    formData.requestNumber,
+    formData.receiptBook,
+    formData.receiptNumber,
+    formData.employerName,
+    formData.individualName,
+    formData.individualIdCard,
+    formData.companyName,
+    formData.companyId,
+    formData.idCardNumber,
+    formData.phoneNumber,
+    formData.notes,
+    formData.workers,
+  ]);
 
   // Dynamic request number configuration from Webhook settings
   const [reqConfig, setReqConfig] = useState<RequestNumberConfig>(() => getRequestNumberConfig());

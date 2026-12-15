@@ -890,17 +890,27 @@ export async function fetchRecordsFromSheet(
 }
 
 /**
- * Built-in Google Apps Script Web App Webhook URL
- * (Allows ANY user to record to Google Sheets with 0 logins needed)
+ * Built-in Google Apps Script Web App Webhook URL (v2.2-batch)
+ * (Allows ANY user to record multi-worker batches atomically to Google Sheets with 0 logins needed)
  */
-export const BUILT_IN_APPS_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbwRvIhWmhXs3bjiy6-7l7mp1B--Nj8CeDyTS5HeorL11KGLBJG4XpxIK4uG4_Wr_QAemg/exec';
+export const BUILT_IN_APPS_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycby3Hd_ZvdVo5QnWEhHoIDDHH-5XftFrGSCvysh5BhuBF8v2DMexU8woDIq9U2vsXfNtrA/exec';
+
+const LEGACY_APPS_SCRIPT_URLS = new Set<string>([
+  'https://script.google.com/macros/s/AKfycbwRvIhWmhXs3bjiy6-7l7mp1B--Nj8CeDyTS5HeorL11KGLBJG4XpxIK4uG4_Wr_QAemg/exec',
+]);
 
 export const APPS_SCRIPT_STORAGE_KEY = 'foreign_worker_apps_script_url';
 
 export const getAppsScriptUrl = (): string | null => {
   try {
-    const custom = localStorage.getItem(APPS_SCRIPT_STORAGE_KEY);
-    if (custom && custom.trim()) return custom.trim();
+    const custom = localStorage.getItem(APPS_SCRIPT_STORAGE_KEY)?.trim();
+    if (custom) {
+      if (LEGACY_APPS_SCRIPT_URLS.has(custom)) {
+        localStorage.removeItem(APPS_SCRIPT_STORAGE_KEY);
+        return BUILT_IN_APPS_SCRIPT_URL;
+      }
+      return custom;
+    }
   } catch (e) {
     // ignore
   }
@@ -1042,12 +1052,18 @@ async function postJsonToAppsScript(
   throw new Error(lastErrorMessage);
 }
 
+// Prevent concurrent duplicate uploads of the exact same batchId (e.g. if 15s auto-retry triggers while a 14-worker upload is still in flight)
+const activeBatchUploads = new Map<
+  string,
+  Promise<{ status: string; writtenRows: number; duplicateSkipped?: boolean }>
+>();
+
 /**
  * Append record using Google Apps Script Webhook (100% Verified Multi-Worker Mode)
  * - Compatible with BOTH v2-batch Apps Script (atomic 1-request write) AND v1-legacy Apps Script (single-row write).
  * - NEVER falsely assumes all workers were written when a legacy v1 script omits `json.count`!
  *   If legacy v1 is detected (only row 1 written), immediately sends workers 2..N individually and verifies every row.
- * - Tracks per-worker write progress per batchId so auto-retry resumes cleanly with ZERO lost or duplicate workers.
+ * - Tracks per-worker write progress per batchId and prevents concurrent overlapping uploads of the same batchId.
  */
 export async function appendRecordViaAppsScript(
   scriptUrl: string,
@@ -1060,96 +1076,28 @@ export async function appendRecordViaAppsScript(
   }
 
   const batchId = String(record.id || `${record.requestNumber}_${record.receiptNumber}_${record.createdAt}`);
-  const writtenSet = new Set<number>(getSavedBatchWrittenIndices(batchId));
-  const remainingIndices = rowsData.map((_, idx) => idx).filter((idx) => !writtenSet.has(idx));
-
-  if (remainingIndices.length === 0) {
-    return { status: 'success', writtenRows: rowsData.length, duplicateSkipped: true };
+  const existingFlight = activeBatchUploads.get(batchId);
+  if (existingFlight) {
+    return existingFlight;
   }
 
-  // Case A: Only 1 row remaining to send
-  if (remainingIndices.length === 1) {
-    const idx = remainingIndices[0];
-    const row = rowsData[idx];
-    const json = await postJsonToAppsScript(
-      scriptUrl,
-      {
-        action: 'append_row',
-        batchId: rowsData.length === 1 ? batchId : `${batchId}_r${idx}`,
-        expectedRows: 1,
-        rows: [row],
-        row,
-        totalWorkers: 1,
-      },
-      maxRetries
-    );
-    recordBatchWrittenIndices(batchId, [idx], rowsData.length);
-    return {
-      status: 'success',
-      writtenRows: rowsData.length,
-      duplicateSkipped: Boolean(json.duplicateSkipped),
-    };
-  }
+  const runUpload = (async (): Promise<{ status: string; writtenRows: number; duplicateSkipped?: boolean }> => {
+    const writtenSet = new Set<number>(getSavedBatchWrittenIndices(batchId));
+    const remainingIndices = rowsData.map((_, idx) => idx).filter((idx) => !writtenSet.has(idx));
 
-  // Case B: Multiple workers remaining (2+ workers under same employer)
-  const remainingRows = remainingIndices.map((idx) => rowsData[idx]);
-  const attemptBatchId =
-    writtenSet.size === 0 ? batchId : `${batchId}_rem_${remainingIndices[0]}_${remainingIndices.length}`;
+    if (remainingIndices.length === 0) {
+      return { status: 'success', writtenRows: rowsData.length, duplicateSkipped: true };
+    }
 
-  const firstResp = await postJsonToAppsScript(
-    scriptUrl,
-    {
-      action: 'append_rows_batch',
-      batchId: attemptBatchId,
-      expectedRows: remainingRows.length,
-      rows: remainingRows,
-      row: remainingRows[0],
-      totalWorkers: remainingRows.length,
-    },
-    maxRetries
-  );
-
-  // STRICT VERIFICATION:
-  // Only treat the batch as completely written if Apps Script explicitly confirmed `count >= remainingRows.length`
-  // (or explicitly flagged `duplicateSkipped: true` from v2 CacheService).
-  const reportedCount = typeof firstResp.count === 'number' ? firstResp.count : null;
-  if (
-    (reportedCount !== null && reportedCount >= remainingRows.length) ||
-    firstResp.duplicateSkipped === true
-  ) {
-    recordBatchWrittenIndices(batchId, remainingIndices, rowsData.length);
-    return {
-      status: 'success',
-      writtenRows: rowsData.length,
-      duplicateSkipped: Boolean(firstResp.duplicateSkipped),
-    };
-  }
-
-  // Legacy v1 Apps Script detected (omitted `count` and wrote only `data.row` = remainingRows[0]),
-  // OR partial batch write: persist confirmed rows immediately and send all remaining workers one-by-one!
-  const confirmedInFirstCall =
-    reportedCount !== null ? Math.max(0, Math.min(reportedCount, remainingRows.length)) : 1;
-
-  if (confirmedInFirstCall > 0) {
-    const confirmedIndices = remainingIndices.slice(0, confirmedInFirstCall);
-    confirmedIndices.forEach((idx) => writtenSet.add(idx));
-    recordBatchWrittenIndices(batchId, confirmedIndices, rowsData.length);
-  }
-
-  const stillToSend = remainingIndices.slice(confirmedInFirstCall);
-  for (let i = 0; i < stillToSend.length; i++) {
-    const idx = stillToSend[i];
-    const row = rowsData[idx];
-
-    // Gentle pacing between individual rows to avoid Apps Script lock contention
-    await new Promise((resolve) => setTimeout(resolve, 180));
-
-    try {
-      await postJsonToAppsScript(
+    // Case A: Only 1 row remaining to send
+    if (remainingIndices.length === 1) {
+      const idx = remainingIndices[0];
+      const row = rowsData[idx];
+      const json = await postJsonToAppsScript(
         scriptUrl,
         {
           action: 'append_row',
-          batchId: `${batchId}_r${idx}`,
+          batchId: rowsData.length === 1 ? batchId : `${batchId}_r${idx}`,
           expectedRows: 1,
           rows: [row],
           row,
@@ -1157,22 +1105,104 @@ export async function appendRecordViaAppsScript(
         },
         maxRetries
       );
-      writtenSet.add(idx);
       recordBatchWrittenIndices(batchId, [idx], rowsData.length);
-    } catch (err: any) {
-      const done = writtenSet.size;
-      const missing = rowsData.length - done;
-      throw new Error(
-        `บันทึกแรงงานแล้ว ${done}/${rowsData.length} คน (ค้างอีก ${missing} คน — ${err?.message || 'ระบบจะส่งส่วนที่เหลือให้อัตโนมัติ'})`
-      );
+      return {
+        status: 'success',
+        writtenRows: rowsData.length,
+        duplicateSkipped: Boolean(json.duplicateSkipped),
+      };
     }
-  }
 
-  return {
-    status: 'success',
-    writtenRows: rowsData.length,
-    duplicateSkipped: false,
-  };
+    // Case B: Multiple workers remaining (2+ workers under same employer)
+    const remainingRows = remainingIndices.map((idx) => rowsData[idx]);
+    const attemptBatchId =
+      writtenSet.size === 0 ? batchId : `${batchId}_rem_${remainingIndices[0]}_${remainingIndices.length}`;
+
+    const firstResp = await postJsonToAppsScript(
+      scriptUrl,
+      {
+        action: 'append_rows_batch',
+        batchId: attemptBatchId,
+        expectedRows: remainingRows.length,
+        rows: remainingRows,
+        row: remainingRows[0],
+        totalWorkers: remainingRows.length,
+      },
+      maxRetries
+    );
+
+    // STRICT VERIFICATION:
+    // Only treat the batch as completely written if Apps Script explicitly confirmed `count >= remainingRows.length`
+    // (or explicitly flagged `duplicateSkipped: true` from v2 CacheService).
+    const reportedCount = typeof firstResp.count === 'number' ? firstResp.count : null;
+    if (
+      (reportedCount !== null && reportedCount >= remainingRows.length) ||
+      firstResp.duplicateSkipped === true
+    ) {
+      recordBatchWrittenIndices(batchId, remainingIndices, rowsData.length);
+      return {
+        status: 'success',
+        writtenRows: rowsData.length,
+        duplicateSkipped: Boolean(firstResp.duplicateSkipped),
+      };
+    }
+
+    // Legacy v1 Apps Script detected (omitted `count` and wrote only `data.row` = remainingRows[0]),
+    // OR partial batch write: persist confirmed rows immediately and send all remaining workers one-by-one!
+    const confirmedInFirstCall =
+      reportedCount !== null ? Math.max(0, Math.min(reportedCount, remainingRows.length)) : 1;
+
+    if (confirmedInFirstCall > 0) {
+      const confirmedIndices = remainingIndices.slice(0, confirmedInFirstCall);
+      confirmedIndices.forEach((idx) => writtenSet.add(idx));
+      recordBatchWrittenIndices(batchId, confirmedIndices, rowsData.length);
+    }
+
+    const stillToSend = remainingIndices.slice(confirmedInFirstCall);
+    for (let i = 0; i < stillToSend.length; i++) {
+      const idx = stillToSend[i];
+      const row = rowsData[idx];
+
+      // Gentle pacing between individual rows to avoid Apps Script lock contention
+      await new Promise((resolve) => setTimeout(resolve, 180));
+
+      try {
+        await postJsonToAppsScript(
+          scriptUrl,
+          {
+            action: 'append_row',
+            batchId: `${batchId}_r${idx}`,
+            expectedRows: 1,
+            rows: [row],
+            row,
+            totalWorkers: 1,
+          },
+          maxRetries
+        );
+        writtenSet.add(idx);
+        recordBatchWrittenIndices(batchId, [idx], rowsData.length);
+      } catch (err: any) {
+        const done = writtenSet.size;
+        const missing = rowsData.length - done;
+        throw new Error(
+          `บันทึกแรงงานแล้ว ${done}/${rowsData.length} คน (ค้างอีก ${missing} คน — ${err?.message || 'ระบบจะส่งส่วนที่เหลือให้อัตโนมัติ'})`
+        );
+      }
+    }
+
+    return {
+      status: 'success',
+      writtenRows: rowsData.length,
+      duplicateSkipped: false,
+    };
+  })();
+
+  activeBatchUploads.set(batchId, runUpload);
+  try {
+    return await runUpload;
+  } finally {
+    activeBatchUploads.delete(batchId);
+  }
 }
 
 /**

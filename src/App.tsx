@@ -242,17 +242,33 @@ export default function App() {
   });
   const [showPasswordModal, setShowPasswordModal] = useState(false);
   const [showWebhookModal, setShowWebhookModal] = useState(false);
+  const [isFormDirty, setIsFormDirty] = useState(false);
+  const [isRetryingQueue, setIsRetryingQueue] = useState<boolean>(false);
+  const unsyncedCount = records.filter(isPendingLocalRecord).length;
 
-  // ระบบตรวจสอบและแจ้งเตือนเวอร์ชันอัปเดตอัตโนมัติสำหรับผู้ใช้งานทุกคน
+  // ระบบตรวจสอบและอัปเดตเวอร์ชันอัตโนมัติอย่างปลอดภัยสำหรับทุกเครื่อง
+  const isAppBusyForAutoUpdate =
+    isFormDirty ||
+    unsyncedCount > 0 ||
+    isRetryingQueue ||
+    selectedReceipt !== null ||
+    showWebhookModal ||
+    showPasswordModal;
+
   const {
     hasNewVersion,
     newVersionInfo,
     applyUpdate,
     dismiss: dismissUpdate,
+    pauseAutoUpdate,
+    resumeAutoUpdate,
+    isAutoUpdatePaused,
+    isWaitingForIdle,
+    autoUpdateSecondsLeft,
     checkNow: checkVersionNow,
     isChecking: isCheckingVersion,
     currentVersion,
-  } = useVersionAutoUpdate();
+  } = useVersionAutoUpdate({ isBusy: isAppBusyForAutoUpdate });
 
   // มุมมองการแสดงผลเต็มหน้าจอ (Full Width View)
   const [isFullWidth, setIsFullWidth] = useState<boolean>(() => {
@@ -416,8 +432,7 @@ export default function App() {
   }, [records]);
 
   const isRetryingQueueRef = useRef<boolean>(false);
-  const [isRetryingQueue, setIsRetryingQueue] = useState<boolean>(false);
-  const unsyncedCount = records.filter(isPendingLocalRecord).length;
+  const inFlightRecordIdsRef = useRef<Set<string>>(new Set());
 
   const handleSaveRecord = async (record: DepositRecord, printImmediately: boolean) => {
     const initialRecord: DepositRecord = { ...record, syncedToSheet: false };
@@ -433,6 +448,7 @@ export default function App() {
     const workerCount = initialRecord.workers?.length || initialRecord.alienCount || 1;
 
     if (webhookUrl) {
+      inFlightRecordIdsRef.current.add(initialRecord.id);
       showToast(`บันทึกคำขอเลขที่ ${initialRecord.requestNumber} แล้ว กำลังส่งลง Google Sheet (${workerCount} คน)...`);
       try {
         await appendRecordViaAppsScript(webhookUrl, initialRecord);
@@ -443,8 +459,11 @@ export default function App() {
       } catch (err: any) {
         console.error('Webhook append error (queued for auto-retry):', err);
         showToast(`บันทึกในเครื่องแล้ว (รอส่งเข้า Sheet) ระบบจะส่งซ้ำให้อัตโนมัติทุก 15 วินาที`);
+      } finally {
+        inFlightRecordIdsRef.current.delete(initialRecord.id);
       }
     } else if (accessToken) {
+      inFlightRecordIdsRef.current.add(initialRecord.id);
       showToast(`บันทึกคำขอเลขที่ ${initialRecord.requestNumber} แล้ว กำลังส่งลง Google Sheet (${workerCount} คน)...`);
       try {
         const result = await appendRecordToSheet(accessToken, initialRecord);
@@ -471,6 +490,8 @@ export default function App() {
         } else {
           showToast(`บันทึกในเครื่องแล้ว (รอส่งเข้า Sheet) ระบบจะส่งซ้ำให้อัตโนมัติ`);
         }
+      } finally {
+        inFlightRecordIdsRef.current.delete(initialRecord.id);
       }
     } else {
       showToast(`บันทึกในเครื่องเรียบร้อย (ยังไม่ได้ตั้งค่าเชื่อมต่อ Google Sheet)`);
@@ -478,8 +499,14 @@ export default function App() {
   };
 
   const handleSyncSingleRecord = async (record: DepositRecord) => {
+    if (inFlightRecordIdsRef.current.has(record.id)) {
+      showToast(`กำลังส่งคำขอเลขที่ ${record.requestNumber} ลง Google Sheet อยู่แล้ว กรุณารอสักครู่`);
+      return;
+    }
+
     const webhookUrl = getAppsScriptUrl();
     if (webhookUrl) {
+      inFlightRecordIdsRef.current.add(record.id);
       showToast(`กำลังส่งคำขอเลขที่ ${record.requestNumber} ลง Google Sheet...`);
       try {
         await appendRecordViaAppsScript(webhookUrl, record);
@@ -487,6 +514,8 @@ export default function App() {
         showToast(`ส่งคำขอเลขที่ ${record.requestNumber} ลง Google Sheet ครบถ้วนแล้ว`);
       } catch (err: any) {
         showToast(`ส่งเข้า Sheet ไม่สำเร็จ: ${err.message || 'ระบบจะลองส่งซ้ำให้อัตโนมัติ'}`);
+      } finally {
+        inFlightRecordIdsRef.current.delete(record.id);
       }
       return;
     }
@@ -497,6 +526,7 @@ export default function App() {
       return;
     }
 
+    inFlightRecordIdsRef.current.add(record.id);
     showToast(`กำลังส่งคำขอเลขที่ ${record.requestNumber} ลง Google Sheet...`);
     try {
       const result = await appendRecordToSheet(accessToken, record);
@@ -504,16 +534,27 @@ export default function App() {
       showToast(`ส่งคำขอเลขที่ ${record.requestNumber} ลง Google Sheet สำเร็จ (ลำดับที่ ${result.sequenceNumber})`);
     } catch (err: any) {
       showToast(`ส่งเข้า Sheet ไม่สำเร็จ: ${err.message || 'โปรดลองใหม่'}`);
+    } finally {
+      inFlightRecordIdsRef.current.delete(record.id);
     }
   };
 
   const retryPendingQueue = useCallback(async (showFeedbackToast = false) => {
     if (isRetryingQueueRef.current) return;
 
-    const pending = recordsRef.current.filter(isPendingLocalRecord);
+    const pending = recordsRef.current.filter(
+      (r) => isPendingLocalRecord(r) && !inFlightRecordIdsRef.current.has(r.id)
+    );
     if (pending.length === 0) {
       if (showFeedbackToast) {
-        showToast('ข้อมูลทั้งหมดถูกส่งลง Google Sheet เรียบร้อยแล้ว');
+        const hasActiveUpload = recordsRef.current.some(
+          (r) => isPendingLocalRecord(r) && inFlightRecordIdsRef.current.has(r.id)
+        );
+        showToast(
+          hasActiveUpload
+            ? 'ระบบกำลังทยอยส่งข้อมูลแรงงานลง Google Sheet อยู่ กรุณารอสักครู่'
+            : 'ข้อมูลทั้งหมดถูกส่งลง Google Sheet เรียบร้อยแล้ว'
+        );
       }
       return;
     }
@@ -549,6 +590,10 @@ export default function App() {
     try {
       for (let i = 0; i < orderedPending.length; i++) {
         const rec = orderedPending[i];
+        if (inFlightRecordIdsRef.current.has(rec.id)) {
+          continue;
+        }
+        inFlightRecordIdsRef.current.add(rec.id);
         try {
           if (webhookUrl) {
             await appendRecordViaAppsScript(webhookUrl, rec);
@@ -570,6 +615,8 @@ export default function App() {
           if (typeof navigator !== 'undefined' && !navigator.onLine) {
             break;
           }
+        } finally {
+          inFlightRecordIdsRef.current.delete(rec.id);
         }
 
         if (i < orderedPending.length - 1) {
@@ -918,6 +965,7 @@ export default function App() {
           <div className="animate-in fade-in duration-200">
             <DepositForm
               onSave={handleSaveRecord}
+              onDirtyChange={setIsFormDirty}
               isGoogleConnected={!!accessToken}
               onConnectGoogle={() => handleGoogleLogin(false)}
               hasWebhook={!!getAppsScriptUrl()}
@@ -1039,7 +1087,12 @@ export default function App() {
       <VersionUpdateBanner
         hasNewVersion={hasNewVersion}
         newVersionInfo={newVersionInfo}
+        autoUpdateSecondsLeft={autoUpdateSecondsLeft}
+        isWaitingForIdle={isWaitingForIdle}
+        isAutoUpdatePaused={isAutoUpdatePaused}
         onUpdate={applyUpdate}
+        onPauseAutoUpdate={pauseAutoUpdate}
+        onResumeAutoUpdate={resumeAutoUpdate}
         onDismiss={dismissUpdate}
       />
 
