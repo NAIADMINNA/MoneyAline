@@ -7,6 +7,7 @@ interface OfficerPositionComboboxProps {
   positions: string[];
   onChange: (value: string) => void;
   placeholder?: string;
+  hasError?: boolean;
 }
 
 export const OfficerPositionCombobox: React.FC<OfficerPositionComboboxProps> = ({
@@ -14,6 +15,7 @@ export const OfficerPositionCombobox: React.FC<OfficerPositionComboboxProps> = (
   positions,
   onChange,
   placeholder = 'พิมพ์ค้นหาหรือคลิกเลือกตำแหน่ง...',
+  hasError = false,
 }) => {
   const [isOpen, setIsOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -125,6 +127,7 @@ export const OfficerPositionCombobox: React.FC<OfficerPositionComboboxProps> = (
           role="combobox"
           aria-expanded={isOpen}
           aria-autocomplete="list"
+          aria-invalid={hasError}
           value={displayValue}
           onFocus={() => {
             setIsOpen(true);
@@ -136,7 +139,9 @@ export const OfficerPositionCombobox: React.FC<OfficerPositionComboboxProps> = (
           }}
           onKeyDown={handleKeyDown}
           placeholder={value ? value : placeholder}
-          className={`w-full pl-9 pr-14 py-2 text-sm rounded-lg border-2 border-black bg-white shadow-[2px_2px_0px_0px_#000000] focus:outline-none focus:bg-[#FFFBEB] focus:shadow-[4px_4px_0px_0px_#000000] transition-all font-bold ${
+          className={`w-full pl-9 pr-14 py-2 text-sm rounded-lg border-2 border-black ${
+            hasError ? 'bg-[#FECACA]' : 'bg-white'
+          } shadow-[2px_2px_0px_0px_#000000] focus:outline-none focus:bg-[#FFFBEB] focus:shadow-[4px_4px_0px_0px_#000000] transition-all font-bold ${
             value && !isOpen ? 'text-black' : 'text-black placeholder:text-slate-500 placeholder:font-semibold'
           }`}
         />

@@ -702,6 +702,7 @@ export const DepositForm: React.FC<DepositFormProps> = ({
 
     if (!formData.alienCount || formData.alienCount < 1) newErrors.alienCount = 'จำนวนคนต้องมากกว่า 0';
     if (!formData.officerName.trim()) newErrors.officerName = 'กรุณากรอกชื่อเจ้าหน้าที่ผู้รับเงิน';
+    if (!formData.officerPosition?.trim()) newErrors.officerPosition = 'กรุณาเลือกตำแหน่งเจ้าหน้าที่ผู้รับเงิน';
 
     // Verify all foreign workers if provided
     if (formData.workers && formData.workers.length > 0) {
@@ -1913,7 +1914,7 @@ export const DepositForm: React.FC<DepositFormProps> = ({
             <div>
               <div className="flex items-center justify-between gap-2 mb-1.5">
                 <label className="block text-xs font-extrabold text-black">
-                  ตำแหน่ง
+                  ตำแหน่ง <span className="text-red-600 font-black">*</span>
                 </label>
                 {onOpenAdminRequestConfig && (
                   <button
@@ -1931,7 +1932,13 @@ export const DepositForm: React.FC<DepositFormProps> = ({
                 value={formData.officerPosition}
                 positions={officerPositions}
                 onChange={(val) => handleInputChange('officerPosition', val)}
+                hasError={!!errors.officerPosition}
               />
+              {errors.officerPosition && (
+                <p className="mt-1 text-xs font-extrabold text-red-700">
+                  {errors.officerPosition}
+                </p>
+              )}
             </div>
 
             {/* สำนักงานจัดหางาน */}
