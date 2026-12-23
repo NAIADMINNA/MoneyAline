@@ -14,6 +14,7 @@ import {
   X,
   FileSpreadsheet,
   Loader2,
+  User as UserIcon,
 } from 'lucide-react';
 import {
   CorrectionRequestRecord,
@@ -110,6 +111,7 @@ export const AdminCorrectionInbox: React.FC<AdminCorrectionInboxProps> = ({
       return (
         item.employmentOffice.toLowerCase().includes(q) ||
         item.workerId13.includes(q.replace(/\D/g, '') || '__none__') ||
+        (item.workerName || '').toLowerCase().includes(q) ||
         item.details.toLowerCase().includes(q) ||
         item.reporterName.toLowerCase().includes(q) ||
         item.reporterPhone.toLowerCase().includes(q) ||
@@ -124,6 +126,7 @@ export const AdminCorrectionInbox: React.FC<AdminCorrectionInboxProps> = ({
       employmentOffice: item.employmentOffice,
       region: item.region,
       workerId13: item.workerId13,
+      workerName: item.workerName || '',
       details: item.details,
       reporterName: item.reporterName,
       reporterPhone: item.reporterPhone,
@@ -479,7 +482,7 @@ export const AdminCorrectionInbox: React.FC<AdminCorrectionInboxProps> = ({
                       </div>
                     </div>
 
-                    {/* Worker ID & Reporter Info */}
+                    {/* Worker ID, Worker Name & Reporter Info */}
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px] bg-slate-50 border border-slate-200 rounded-lg p-2">
                       <div className="flex items-center gap-1.5 font-bold text-slate-800">
                         <CreditCard className="w-3.5 h-3.5 text-black shrink-0" />
@@ -495,6 +498,13 @@ export const AdminCorrectionInbox: React.FC<AdminCorrectionInboxProps> = ({
                           <span className="font-mono text-black tabular-nums">{item.reporterPhone}</span>
                         </span>
                       </div>
+                      {item.workerName && (
+                        <div className="sm:col-span-2 flex items-center gap-1.5 font-bold text-slate-800 pt-1 border-t border-slate-200">
+                          <UserIcon className="w-3.5 h-3.5 text-black shrink-0" />
+                          <span>ชื่อแรงงาน:</span>
+                          <span className="font-black text-black">{item.workerName}</span>
+                        </div>
+                      )}
                     </div>
 
                     {/* Details */}

@@ -126,6 +126,12 @@
           "pattern": "^[0-9]{13}$",
           "description": "Mandatory 13-digit foreign worker identification number."
         },
+        "workerName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 150,
+          "description": "Full name of the foreign worker whose record needs correction (optional for legacy tickets)."
+        },
         "details": {
           "type": "string",
           "minLength": 5,

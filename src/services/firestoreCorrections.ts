@@ -26,6 +26,7 @@ export interface CorrectionRequestPayload {
   employmentOffice: string;
   region: string;
   workerId13: string;
+  workerName?: string;
   details: string;
   reporterName: string;
   reporterPhone: string;
@@ -56,6 +57,7 @@ export interface TrackedCorrectionTicket {
   requestId: string;
   employmentOffice: string;
   workerId13: string;
+  workerName?: string;
   details: string;
   submittedAtMs: number;
   status: CorrectionStatus;
@@ -113,6 +115,7 @@ export function sanitizeCorrectionPayload(
   const employmentOffice = String(input.employmentOffice || '').trim().slice(0, 160);
   const region = String(input.region || 'กทม. / ส่วนกลาง').trim().slice(0, 60);
   const workerId13 = String(input.workerId13 || '').replace(/\D/g, '').slice(0, 13);
+  const workerName = String(input.workerName || '').trim().slice(0, 150);
   const details = String(input.details || '').trim().slice(0, 1500);
   const reporterName = String(input.reporterName || '').trim().slice(0, 120);
   const reporterPhone = String(input.reporterPhone || '')
@@ -141,6 +144,7 @@ export function sanitizeCorrectionPayload(
     employmentOffice,
     region: region.length >= 2 ? region : 'กทม. / ส่วนกลาง',
     workerId13,
+    workerName,
     details,
     reporterName,
     reporterPhone,
@@ -168,6 +172,7 @@ export async function submitCorrectionToFirestore(
       employmentOffice: safe.employmentOffice,
       region: safe.region,
       workerId13: safe.workerId13,
+      workerName: safe.workerName || '',
       details: safe.details,
       reporterName: safe.reporterName,
       reporterPhone: safe.reporterPhone,
@@ -279,6 +284,7 @@ export function subscribeCorrectionRequestsForAdmin(
           employmentOffice: String(d.employmentOffice || ''),
           region: String(d.region || ''),
           workerId13: String(d.workerId13 || ''),
+          workerName: String(d.workerName || ''),
           details: String(d.details || ''),
           reporterName: String(d.reporterName || ''),
           reporterPhone: String(d.reporterPhone || ''),
@@ -393,6 +399,7 @@ export function getMyTrackedCorrections(): TrackedCorrectionTicket[] {
         requestId: String(item.requestId),
         employmentOffice: String(item.employmentOffice || ''),
         workerId13: String(item.workerId13 || ''),
+        workerName: String(item.workerName || ''),
         details: String(item.details || ''),
         submittedAtMs: Number(item.submittedAtMs || 0),
         status: item.status === 'resolved' ? 'resolved' : 'pending',
@@ -411,6 +418,7 @@ export function saveMyTrackedCorrections(list: TrackedCorrectionTicket[]): void 
       requestId: item.requestId,
       employmentOffice: item.employmentOffice,
       workerId13: item.workerId13,
+      workerName: item.workerName || '',
       details: item.details,
       submittedAtMs: item.submittedAtMs,
       status: item.status,

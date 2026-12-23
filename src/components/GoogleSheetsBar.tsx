@@ -576,7 +576,7 @@ function doPost(e) {
       var phoneText = String(data.reporterPhone || '').trim();
       var initStatusLabel = data.status === 'resolved' ? 'แก้ไขแล้ว' : 'รอดำเนินการ';
       var corrRow = [
-        nextRow - 1,
+        '=ROW()-1',
         nowStr,
         incomingReqId,
         String(data.employmentOffice || ''),
@@ -693,7 +693,7 @@ function doPost(e) {
       for (var col = 0; col < numCols; col++) {
         normalized.push(col < r.length && r[col] !== undefined && r[col] !== null ? r[col] : '');
       }
-      normalized[0] = (startRow - 1) + cleanRows.length; // ลำดับที่ต่อเนื่องแม่นยำตามแถวจริง
+      normalized[0] = '=ROW()-1'; // สูตรรันลำดับที่อัตโนมัติ ลบแถวตรงไหนเลขเรียงใหม่ทันที
       cleanRows.push(normalized);
     }
 

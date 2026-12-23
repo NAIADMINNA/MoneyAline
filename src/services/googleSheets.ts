@@ -1478,6 +1478,7 @@ export interface CorrectionAppsScriptPayload {
   employmentOffice: string;
   region: string;
   workerId13: string;
+  workerName?: string;
   details: string;
   reporterName: string;
   reporterPhone: string;
@@ -1581,13 +1582,20 @@ export async function submitCorrectionViaAppsScript(
     return { ok: false, sheetSaved: false, message: 'ยังไม่ได้ตั้งค่า Webhook URL' };
   }
 
+  const cleanWorkerName = String(payload.workerName || '').trim();
+  const formattedDetails =
+    cleanWorkerName && !payload.details.includes(cleanWorkerName)
+      ? `ชื่อแรงงาน: ${cleanWorkerName}\n${payload.details}`
+      : payload.details;
+
   const bodyStr = JSON.stringify({
     action: 'submit_correction_request',
     requestId: payload.requestId,
     employmentOffice: payload.employmentOffice,
     region: payload.region,
     workerId13: payload.workerId13,
-    details: payload.details,
+    workerName: cleanWorkerName,
+    details: formattedDetails,
     reporterName: payload.reporterName,
     reporterPhone: payload.reporterPhone,
     status: payload.status || 'pending',
@@ -1747,6 +1755,11 @@ export async function appendCorrectionToSheetViaOAuth(
 
     const nowStr = formatToBuddhistDateTime(new Date());
     const cleanWorkerId = String(payload.workerId13 || '').replace(/\D/g, '').slice(0, 13);
+    const cleanWorkerName = String(payload.workerName || '').trim();
+    const formattedDetails =
+      cleanWorkerName && !payload.details.includes(cleanWorkerName)
+        ? `ชื่อแรงงาน: ${cleanWorkerName}\n${payload.details}`
+        : payload.details;
     const statusLabel = payload.status === 'resolved' ? 'แก้ไขแล้ว' : 'รอดำเนินการ';
     const row = [
       '=ROW()-1',
@@ -1755,7 +1768,7 @@ export async function appendCorrectionToSheetViaOAuth(
       payload.employmentOffice,
       payload.region,
       `'${cleanWorkerId}`,
-      payload.details,
+      formattedDetails,
       payload.reporterName,
       `'${String(payload.reporterPhone || '').trim()}`,
       statusLabel,

@@ -119,6 +119,7 @@ service cloud.firestore {
           'employmentOffice',
           'region',
           'workerId13',
+          'workerName',
           'details',
           'reporterName',
           'reporterPhone',
@@ -139,6 +140,7 @@ service cloud.firestore {
         && data.workerId13 is string
         && data.workerId13.size() == 13
         && data.workerId13.matches('^[0-9]{13}$')
+        && (!('workerName' in data) || (data.workerName is string && data.workerName.size() <= 150))
         && data.details is string
         && data.details.size() >= 5
         && data.details.size() <= 1500
@@ -293,6 +295,7 @@ service cloud.firestore {
         && incoming().employmentOffice == existing().employmentOffice
         && incoming().region == existing().region
         && incoming().workerId13 == existing().workerId13
+        && (!('workerName' in existing()) ? !('workerName' in incoming()) : ('workerName' in incoming() && incoming().workerName == existing().workerName))
         && incoming().details == existing().details
         && incoming().reporterName == existing().reporterName
         && incoming().reporterPhone == existing().reporterPhone

@@ -109,6 +109,7 @@ export const RobotHelpWidget: React.FC<RobotHelpWidgetProps> = ({ onNotify, acce
   const [selectedRegion, setSelectedRegion] = useState<OfficeRegionId>('all');
 
   const [workerIdDigits, setWorkerIdDigits] = useState('');
+  const [workerName, setWorkerName] = useState('');
   const [details, setDetails] = useState('');
   const [reporterName, setReporterName] = useState('');
   const [reporterPhone, setReporterPhone] = useState('');
@@ -285,6 +286,7 @@ export const RobotHelpWidget: React.FC<RobotHelpWidgetProps> = ({ onNotify, acce
       return (
         t.requestId.toLowerCase().includes(q) ||
         t.employmentOffice.toLowerCase().includes(q) ||
+        (t.workerName || '').toLowerCase().includes(q) ||
         t.details.toLowerCase().includes(q) ||
         t.adminNote.toLowerCase().includes(q) ||
         (digitsQ.length >= 3 && t.workerId13.includes(digitsQ))
@@ -378,6 +380,7 @@ export const RobotHelpWidget: React.FC<RobotHelpWidgetProps> = ({ onNotify, acce
 
   const handleResetForNewReport = () => {
     setWorkerIdDigits('');
+    setWorkerName('');
     setDetails('');
     setReporterName('');
     setReporterPhone('');
@@ -465,6 +468,10 @@ export const RobotHelpWidget: React.FC<RobotHelpWidgetProps> = ({ onNotify, acce
       setFormError(`กรุณากรอกเลขประจำตัวแรงงานให้ครบ 13 หลัก (ปัจจุบันกรอกแล้ว ${cleanDigits.length}/13 หลัก)`);
       return;
     }
+    if (workerName.trim().length < 2) {
+      setFormError('กรุณากรอกชื่อ-นามสกุลแรงงานต่างด้าวให้ครบถ้วน');
+      return;
+    }
     if (details.trim().length < 5) {
       setFormError('กรุณาระบุรายละเอียดข้อมูลที่ผิด และข้อมูลที่ต้องการแก้ไขให้ชัดเจน (อย่างน้อย 5 ตัวอักษร)');
       return;
@@ -489,6 +496,7 @@ export const RobotHelpWidget: React.FC<RobotHelpWidgetProps> = ({ onNotify, acce
         employmentOffice: selectedOffice,
         region: regionLabel,
         workerId13: cleanDigits,
+        workerName: workerName.trim(),
         details: details.trim(),
         reporterName: reporterName.trim(),
         reporterPhone: reporterPhone.trim(),
@@ -533,6 +541,7 @@ export const RobotHelpWidget: React.FC<RobotHelpWidgetProps> = ({ onNotify, acce
         requestId: sanitized.requestId,
         employmentOffice: sanitized.employmentOffice,
         workerId13: sanitized.workerId13,
+        workerName: sanitized.workerName || '',
         details: sanitized.details,
         submittedAtMs: nowMs,
         status: 'pending',
@@ -544,6 +553,7 @@ export const RobotHelpWidget: React.FC<RobotHelpWidgetProps> = ({ onNotify, acce
 
       // ล้างช่องกรอกเดิมและรีเซ็ต DOM ฟอร์มทั้งหมดทันทีหลังส่งสำเร็จ (ล้างประวัติการพิมพ์/Undo ในเบราว์เซอร์)
       setWorkerIdDigits('');
+      setWorkerName('');
       setDetails('');
       setReporterName('');
       setReporterPhone('');
@@ -939,13 +949,24 @@ export const RobotHelpWidget: React.FC<RobotHelpWidgetProps> = ({ onNotify, acce
                               </div>
                             </div>
 
-                            {ticket.workerId13 && (
-                              <div className="text-[11px] font-bold text-slate-800 flex items-center gap-1.5">
-                                <CreditCard className="w-3.5 h-3.5 text-black shrink-0" />
-                                <span>เลข 13 หลัก:</span>
-                                <span className="font-mono font-black text-black tabular-nums">
-                                  {formatWorkerId13Display(ticket.workerId13)}
-                                </span>
+                            {(ticket.workerId13 || ticket.workerName) && (
+                              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-bold text-slate-800">
+                                {ticket.workerId13 && (
+                                  <div className="flex items-center gap-1.5">
+                                    <CreditCard className="w-3.5 h-3.5 text-black shrink-0" />
+                                    <span>เลข 13 หลัก:</span>
+                                    <span className="font-mono font-black text-black tabular-nums">
+                                      {formatWorkerId13Display(ticket.workerId13)}
+                                    </span>
+                                  </div>
+                                )}
+                                {ticket.workerName && (
+                                  <div className="flex items-center gap-1.5">
+                                    <UserIcon className="w-3.5 h-3.5 text-black shrink-0" />
+                                    <span>ชื่อแรงงาน:</span>
+                                    <span className="font-black text-black">{ticket.workerName}</span>
+                                  </div>
+                                )}
                               </div>
                             )}
 
@@ -1232,6 +1253,34 @@ export const RobotHelpWidget: React.FC<RobotHelpWidgetProps> = ({ onNotify, acce
                           ? 'border-emerald-700 bg-emerald-50/40'
                           : 'border-black focus:bg-[#FFFDF7]'
                       }`}
+                    />
+                  </div>
+
+                  {/* 2.5 ชื่อ-นามสกุลแรงงานต่างด้าว * */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <label htmlFor="corr-worker-name" className="text-xs font-black text-black flex items-center gap-1.5">
+                        <UserIcon className="w-3.5 h-3.5 text-black" />
+                        <span>ชื่อ-นามสกุลแรงงานต่างด้าว *</span>
+                      </label>
+                      <span className="text-[11px] font-mono font-bold text-slate-500 tabular-nums">
+                        {workerName.length}/150
+                      </span>
+                    </div>
+                    <input
+                      id="corr-worker-name"
+                      name={`corr-worker-name-${formResetKey}`}
+                      type="text"
+                      maxLength={150}
+                      autoComplete="off"
+                      value={workerName}
+                      onChange={(e) => {
+                        setWorkerName(e.target.value);
+                        setFormError(null);
+                      }}
+                      placeholder="ระบุชื่อ-นามสกุลแรงงาน (เช่น MR. KYAW ZIN หรือ นาย/นางสาว...)"
+                      required
+                      className="w-full px-3 py-2.5 text-xs sm:text-sm font-bold text-black bg-white border-2 border-black rounded-xl focus:outline-hidden focus:bg-[#FFFDF7]"
                     />
                   </div>
 

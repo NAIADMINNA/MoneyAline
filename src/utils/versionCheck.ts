@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 
-export const CURRENT_APP_VERSION = '1.3.5';
-export const CURRENT_BUILD_TIME = '2026-12-16T02:38:00Z';
+export const CURRENT_APP_VERSION = '1.3.6';
+export const CURRENT_BUILD_TIME = '2026-12-23T22:57:00Z';
 
 const VERSION_POLL_INTERVAL_MS = 30_000;
 const AUTO_UPDATE_COUNTDOWN_SECONDS = 10;
